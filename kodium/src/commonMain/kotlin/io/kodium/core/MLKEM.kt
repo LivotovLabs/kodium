@@ -2,6 +2,7 @@ package io.kodium.core
 
 import io.kodium.MlKemVariant
 import io.kodium.core.fips203.DefaultRandomProvider
+import io.kodium.core.fips203.KyberAgreement
 import io.kodium.core.fips203.KyberCipherText
 import io.kodium.core.fips203.KyberConstants
 import io.kodium.core.fips203.KyberDecapsulationKey
@@ -98,9 +99,95 @@ object MLKEM {
 
     /**
      * Returns the [MlKemVariant] an ML-KEM-768 public key was generated with.
+     *
+     * @throws IllegalArgumentException when the key is not 1184 bytes or fails the FIPS 203 §7.2 modulus check.
      */
-    fun variantOf(publicKey: ByteArray): MlKemVariant {
-        require(publicKey.size == PublicKeySize) { "Invalid public key size" }
-        return KyberEncapsulationKey.fromBytes(publicKey).key.variant
+    fun variantOf(publicKey: ByteArray): MlKemVariant = parsePublicKey(publicKey).key.variant
+
+    /**
+     * Whether [publicKey] is an acceptable ML-KEM-768 encapsulation key: exactly 1184 bytes and passing the
+     * FIPS 203 §7.2 modulus check. Says nothing about its [MlKemVariant].
+     */
+    fun isValidPublicKey(publicKey: ByteArray): Boolean = runCatching { parsePublicKey(publicKey) }.isSuccess
+
+    private fun parsePublicKey(publicKey: ByteArray): KyberEncapsulationKey {
+        require(publicKey.size == PublicKeySize) { "Invalid ML-KEM public key size" }
+        return try {
+            KyberEncapsulationKey.fromBytes(publicKey)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("ML-KEM public key fails the FIPS 203 modulus check")
+        }
+    }
+
+    // --- FIPS 203 only: the paths new protocols use (ratchet v2, X-Wing). They never follow a key into
+    // --- the LEGACY variant; a key that classifies as LEGACY is rejected instead.
+
+    /** Parses a FIPS 203 ML-KEM-768 encapsulation key: exact size, §7.2 check, [MlKemVariant.FIPS_203]. */
+    internal fun parseFips203PublicKey(publicKey: ByteArray): KyberEncapsulationKey {
+        val key = parsePublicKey(publicKey)
+        require(key.key.variant == MlKemVariant.FIPS_203) { "ML-KEM public key is not a FIPS 203 key" }
+        return key
+    }
+
+    /** ML-KEM.KeyGen_internal(d, z), FIPS 203 only; returns (public key, secret key). [d] and [z] are kept. */
+    internal fun fips203KeyPairFromSeed(d: ByteArray, z: ByteArray): Pair<ByteArray, ByteArray> {
+        require(d.size == KyberConstants.N_BYTES && z.size == KyberConstants.N_BYTES) { "Invalid ML-KEM seed size" }
+        val dCopy = d.copyOf()
+        val zCopy = z.copyOf()
+        try {
+            val kp = KyberKeyGenerator.generate(KyberParameter.ML_KEM_768, zCopy, dCopy, MlKemVariant.FIPS_203)
+            val result = Pair(kp.encapsulationKey.fullBytes, kp.decapsulationKey.fullBytes)
+            kp.decapsulationKey.key.keyBytes.fill(0)
+            kp.decapsulationKey.randomSeed.fill(0)
+            return result
+        } finally {
+            dCopy.fill(0)
+            zCopy.fill(0)
+        }
+    }
+
+    /** A fresh FIPS 203 ML-KEM-768 key pair; returns (public key, secret key). */
+    internal fun fips203KeyPair(): Pair<ByteArray, ByteArray> {
+        val d = ByteArray(KyberConstants.N_BYTES).also { DefaultRandomProvider.fillWithRandom(it) }
+        val z = ByteArray(KyberConstants.N_BYTES).also { DefaultRandomProvider.fillWithRandom(it) }
+        try {
+            return fips203KeyPairFromSeed(d, z)
+        } finally {
+            d.fill(0)
+            z.fill(0)
+        }
+    }
+
+    /**
+     * ML-KEM.Encaps to a FIPS 203 key; returns (shared secret, ciphertext). With [m] given, this is
+     * Encaps_internal(ek, m) for test vectors; [m] is not modified.
+     *
+     * @throws IllegalArgumentException when [publicKey] fails [parseFips203PublicKey].
+     */
+    internal fun encapsulateFips203(publicKey: ByteArray, m: ByteArray? = null): Pair<ByteArray, ByteArray> {
+        val key = parseFips203PublicKey(publicKey)
+        val result = if (m == null) {
+            key.encapsulate()
+        } else {
+            require(m.size == KyberConstants.N_BYTES) { "Invalid ML-KEM randomness size" }
+            KyberAgreement.encapsulate(key, m.copyOf())
+        }
+        return Pair(result.sharedSecretKey, result.cipherText.fullBytes)
+    }
+
+    /**
+     * ML-KEM.Decaps with a FIPS 203 secret key. Implicit rejection: a well-formed but wrong ciphertext gives
+     * a pseudorandom secret, as FIPS 203 requires. Null when the sizes are wrong, the key does not parse,
+     * or the key's own public half is not a FIPS 203 key.
+     */
+    internal fun decapsulateFips203(ciphertext: ByteArray, secretKey: ByteArray): ByteArray? {
+        if (ciphertext.size != CiphertextSize || secretKey.size != SecretKeySize) return null
+        return try {
+            val key = KyberDecapsulationKey.fromBytes(secretKey)
+            if (key.encryptionKey.variant != MlKemVariant.FIPS_203) return null
+            key.decapsulate(KyberCipherText.fromBytes(ciphertext))
+        } catch (e: Exception) {
+            null
+        }
     }
 }
