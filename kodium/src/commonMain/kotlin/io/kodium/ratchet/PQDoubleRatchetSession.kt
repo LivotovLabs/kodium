@@ -134,9 +134,32 @@ class PQDoubleRatchetSession private constructor(
             applicationInfo: ByteArray = DEFAULT_INFO_KDF_RK,
             maxSkippedMessages: Int = DEFAULT_MAX_SKIPPED_MESSAGES,
             version: PQRatchetVersion = PQRatchetVersion.V1
+        ): PQDoubleRatchetSession = initiator(
+            sharedSecret, responderPqcPublicKey, ourPqcPrivateKey, applicationInfo, maxSkippedMessages, version,
+            KodiumPrivateKey.generate()
+        )
+
+        /** [initializeAsInitiator] with a chosen first ratchet key; for deterministic tests only. */
+        internal fun initializeAsInitiatorWithRatchetKeyForTesting(
+            sharedSecret: ByteArray,
+            responderPqcPublicKey: KodiumPqcPublicKey,
+            ourPqcPrivateKey: KodiumPqcPrivateKey,
+            ratchetKey: KodiumPrivateKey
+        ): PQDoubleRatchetSession = initiator(
+            sharedSecret, responderPqcPublicKey, ourPqcPrivateKey, DEFAULT_INFO_KDF_RK,
+            DEFAULT_MAX_SKIPPED_MESSAGES, PQRatchetVersion.V1, ratchetKey
+        )
+
+        private fun initiator(
+            sharedSecret: ByteArray,
+            responderPqcPublicKey: KodiumPqcPublicKey,
+            ourPqcPrivateKey: KodiumPqcPrivateKey,
+            applicationInfo: ByteArray,
+            maxSkippedMessages: Int,
+            version: PQRatchetVersion,
+            dhs: KodiumPrivateKey
         ): PQDoubleRatchetSession {
             require(sharedSecret.size == 32) { "Shared secret must be 32 bytes" }
-            val dhs = KodiumPrivateKey.generate()
             val info = applicationInfo.copyOf()
 
             if (version == PQRatchetVersion.V2) {

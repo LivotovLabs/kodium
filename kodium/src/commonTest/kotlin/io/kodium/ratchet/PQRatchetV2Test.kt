@@ -2,6 +2,8 @@ package io.kodium.ratchet
 
 import io.kodium.Kodium
 import io.kodium.KodiumPqcPrivateKey
+import io.kodium.KodiumPrivateKey
+import io.kodium.KodiumPublicKey
 import io.kodium.MlKemVariant
 import io.kodium.core.MLKEM
 import io.kodium.core.encodeToBase64WithChecksum
@@ -295,26 +297,42 @@ class PQRatchetV2Test {
     }
 
     @Test
-    fun v1HeadersThatStartWithTheV2ByteStayV1() {
-        // About one v1 chain in 256 starts with 0x02; such messages must never be read as v2.
-        var found = 0
-        var attempts = 0
-        while (found < 2 && attempts < 5000) {
-            attempts++
-            val p = pair(PQRatchetVersion.V1)
-            val first = p.alice.send("first")
-            val bytes = Kodium.decodeArrayFromString(first).getOrThrow()
-            if (bytes[0] != PQRatchetHeaderV2.VERSION_BYTE) continue
-            found++
-            val parsed = PQRatchetMessage.deserialize(bytes)
-            assertIs<PQRatchetHeader>(parsed.header)
-            assertContentEquals(bytes, parsed.serialize())
-            p.bob.enableV2()
-            assertEquals("first", p.bob.receive(first))
-            assertEquals("second", p.bob.receive(p.alice.send("second")))
-            assertEquals("reply", p.alice.receive(p.bob.send("reply")))
-        }
-        assertEquals(2, found, "no v1 header starting with 0x02 in $attempts sessions")
+    fun v1HeadersThatStartWithTheV2ByteParseAsV1() {
+        // About one v1 chain in 256 starts with 0x02. Such a message must never be read as v2.
+        val dh = KodiumPublicKey(ByteArray(32) { (it + 1).toByte() }.also { it[0] = PQRatchetHeaderV2.VERSION_BYTE }, ByteArray(32) { 7 })
+        val header = PQRatchetHeader(dh, ByteArray(MLKEM.CiphertextSize) { it.toByte() }, 3, 7)
+        val bytes = PQRatchetMessage(header, ByteArray(80) { 1 }).serialize()
+        val parsed = PQRatchetMessage.deserialize(bytes)
+        assertEquals(header, assertIs<PQRatchetHeader>(parsed.header))
+        assertContentEquals(bytes, parsed.serialize())
+    }
+
+    @Test
+    fun v1SessionsWhoseFirstByteIsTheV2ByteStillWork() {
+        // A ratchet key whose X25519 public key starts with 0x02 (SHA-256 of
+        // "kodium-test-ratchet-key-0x02-96"), so the first v1 message starts with the v2 version byte.
+        val ratchetKey = KodiumPrivateKey.fromRaw("575fdf807122352ad7d911c9bd15fa94a551202431a05d45ea4a674d9860aa0d".hexToByteArray())
+        assertEquals(PQRatchetHeaderV2.VERSION_BYTE, ratchetKey.getPublicKey().encryptionKey[0])
+
+        val aliceId = Kodium.generateKeyPair()
+        val alicePqc = Kodium.pqc.generateKeyPair(MlKemVariant.LEGACY)
+        val bobId = Kodium.generateKeyPair()
+        val bobPqc = Kodium.pqc.generateKeyPair(MlKemVariant.LEGACY)
+        val init = PQXDH.calculateSecretAsInitiator(aliceId, alicePqc, PQXDH.PublicBundle(bobId.getPublicKey(), bobPqc.getPublicKey()))
+        val alice = PQDoubleRatchetSession.initializeAsInitiatorWithRatchetKeyForTesting(
+            init.masterSecret, bobPqc.getPublicKey(), alicePqc, ratchetKey
+        )
+        val bob = PQDoubleRatchetSession.initializeAsResponder(
+            PQXDH.calculateSecretAsResponder(bobId, bobPqc, init.encapsulationPayload), bobPqc, alicePqc.getPublicKey()
+        )
+        bob.enableV2()
+
+        val first = alice.send("first")
+        assertEquals(PQRatchetHeaderV2.VERSION_BYTE, Kodium.decodeArrayFromString(first).getOrThrow()[0])
+        assertIs<PQRatchetHeader>(header(first))
+        assertEquals("first", bob.receive(first))
+        assertEquals("second", bob.receive(alice.send("second")))
+        assertEquals("reply", alice.receive(bob.send("reply")))
     }
 
     // --- Validation before state change ---
