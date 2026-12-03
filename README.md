@@ -130,11 +130,13 @@ Write once, encrypt everywhere. Even in a post-quantum world.
 
 *   **End-to-End Encryption:** Double Ratchet Algorithm & X3DH (Extended Triple Diffie-Hellman).
 *   **Post-Quantum Hybrid Encryption:** FIPS 203 (ML-KEM-768) + Curve25519 authenticated encryption.
+*   **Post-Quantum Double Ratchet:** A ratchet whose every DH step mixes in a fresh ML-KEM-768 secret (v2), with in-place upgrade of existing v1 sessions.
+*   **X-Wing:** The X-Wing hybrid KEM (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-11) and a one-shot `seal` / `open` built on it.
 *   **Public-Key Cryptography (Box):** Authenticated encryption using Curve25519, XSalsa20, and Poly1305.
 *   **Secret-Key Cryptography (SecretBox):** Authenticated encryption using XSalsa20 and Poly1305.
 *   **Digital Signatures:** Ed25519 high-speed, high-security signatures.
-*   **Key Management:** Secure generation, import, and export of keys (Raw & Base58Check).
-*   **Utils:** Robust Base58Check encoding/decoding and HKDF (RFC 5869).
+*   **Key Management:** Secure generation, import, and export of keys (Raw & Base64Check).
+*   **Utils:** Robust Base64Check encoding/decoding and HKDF (RFC 5869).
 
 ---
 

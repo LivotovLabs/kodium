@@ -41,10 +41,10 @@ You can run tests for specific platforms to save time during development:
 - **JVM Only:** `./gradlew :kodium:jvmTest`
 - **JS Only:** `./gradlew :kodium:jsTest`
 - **iOS Simulator:** `./gradlew :kodium:iosSimulatorArm64Test`
-- **Android:** `./gradlew :kodium:connectedDebugAndroidTest` (requires an emulator/device)
+- **Android:** `./gradlew :kodium:connectedDebugAndroidTest` runs the `commonTest` suite on ART (requires an emulator/device). The device must be unlocked: on an emulator with a screen lock that has not been unlocked since boot, the test app cannot start and the run hangs.
 
 ### Working with Post-Quantum Cryptography (PQC)
-Most PQC-related logic is located in `io.kodium.core.fips203` and `io.kodium.ratchet`. Tests for these features are primarily in `PqcTest.kt` and `PQDoubleRatchetTest.kt`.
+Most PQC-related logic is located in `io.kodium.core.fips203` and `io.kodium.ratchet`. Tests for these features are primarily in `PqcTest.kt`, `PQDoubleRatchetTest.kt`, `PQRatchetV2Test.kt` (ratchet v2) and `XWingTest.kt` (X-Wing, with the draft's vectors). `compat/` pins compatibility with sessions and messages from Kodium 1.0.0. `XWingBouncyCastleInteropTest` (JVM only) documents that BouncyCastle 1.80 implements an older X-Wing draft whose shared secrets differ.
 
 ---
 
