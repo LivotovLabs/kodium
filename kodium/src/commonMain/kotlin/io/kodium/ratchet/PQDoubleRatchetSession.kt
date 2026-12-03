@@ -436,8 +436,10 @@ class PQDoubleRatchetSession private constructor(
     val sendingVersion: Int get() = state.sendVersion
 
     /**
-     * Whether a fresh FIPS 203 ML-KEM-768 secret from ratchet v2 has gone into the root key. From that step
-     * on, a recording of the traffic cannot be decrypted by breaking X25519 alone.
+     * Whether this session has decapsulated a fresh FIPS 203 ML-KEM-768 secret of ratchet v2. From that step
+     * on, both current chains and every later one depend on a real ML-KEM secret, so a recording of that
+     * traffic cannot be decrypted by breaking X25519 alone. The side that encapsulates first gets there one
+     * step after its own sending chain does, because its receiving chain at that moment has no KEM secret.
      */
     val isPostQuantumProtected: Boolean get() = state.pqProtected
 
@@ -794,7 +796,7 @@ class PQDoubleRatchetSession private constructor(
             if (peerKem != null) {
                 val (ss, ct) = MLKEM.encapsulateFips203(peerKem)
                 work.cts = ct
-                work.pqProtected = true
+                // Not yet "protected": the receiving chain derived just above may carry no KEM secret.
                 kdfRkV2(applicationInfo, rkR, dhOut, ss, peerKem, ct, newDhs.getPublicKey().encryptionKey, theirDh)
                     .also { ss.fill(0) }
             } else {

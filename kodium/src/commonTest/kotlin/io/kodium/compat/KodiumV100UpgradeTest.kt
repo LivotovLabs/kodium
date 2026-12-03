@@ -40,7 +40,6 @@ class KodiumV100UpgradeTest {
         assertIs<PQRatchetHeaderV2>(PQRatchetMessage.deserialize(Kodium.decodeArrayFromString(msg3).getOrThrow()).header)
 
         assertEquals("msg3 (v2)", bob.decryptFromEncodedString(msg3).getOrThrow().decodeToString())
-        assertTrue(bob.isPostQuantumProtected)
         val msg4 = bob.encryptToEncodedString("msg4 (v2)".encodeToByteArray()).getOrThrow()
         assertEquals("msg4 (v2)", alice.decryptFromEncodedString(msg4).getOrThrow().decodeToString())
         assertTrue(alice.isPostQuantumProtected)
@@ -54,6 +53,7 @@ class KodiumV100UpgradeTest {
         val bobAgain = PQDoubleRatchetSession.importFromArray(bob.exportToArray()).getOrThrow()
         val msg5 = aliceAgain.encryptToEncodedString("msg5".encodeToByteArray()).getOrThrow()
         assertEquals("msg5", bobAgain.decryptFromEncodedString(msg5).getOrThrow().decodeToString())
+        assertTrue(bobAgain.isPostQuantumProtected)
     }
 
     @Test

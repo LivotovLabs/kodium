@@ -89,6 +89,14 @@ android {
         minSdk = 21
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+
+    // The JVM test libraries (Kotest's engine pulls in coroutines-debug and byte-buddy) carry desktop-only
+    // files that clash in the instrumented-test APK. The library itself depends on none of them.
+    packaging {
+        resources {
+            excludes += setOf("win32-x86/**", "win32-x86-64/**", "META-INF/AL2.0", "META-INF/LGPL2.1", "META-INF/licenses/**")
+        }
+    }
 }
 
 mavenPublishing {

@@ -83,7 +83,8 @@ class PQRatchetV2Test {
 
         assertEquals("a1", p.bob.receive(a1))
         assertTrue(p.bob.hasPeerSentV2)
-        assertTrue(p.bob.isPostQuantumProtected, "Bob encapsulated to Alice's ephemeral key")
+        // Bob's new sending chain already holds a KEM secret, but his receiving chain does not.
+        assertFalse(p.bob.isPostQuantumProtected)
 
         val b1 = p.bob.send("b1")
         val h2 = assertIs<PQRatchetHeaderV2>(header(b1))
@@ -100,6 +101,7 @@ class PQRatchetV2Test {
             assertNotNull(ha.kemCiphertext)
             assertTrue(seen.add(ha.kemPublicKey.toHexString()))
             assertEquals("a$round", p.bob.receive(a))
+            assertTrue(p.bob.isPostQuantumProtected, "Bob decapsulated Alice's ciphertext")
             val b = p.bob.send("b$round")
             assertTrue(seen.add(assertIs<PQRatchetHeaderV2>(header(b)).kemPublicKey.toHexString()))
             assertEquals("b$round", p.alice.receive(b))
@@ -145,7 +147,7 @@ class PQRatchetV2Test {
         assertEquals("a2", p.bob.receive(a2))
         assertTrue(p.bob.isV2Enabled)
         assertEquals(2, p.bob.sendingVersion)
-        assertTrue(p.bob.isPostQuantumProtected)
+        assertFalse(p.bob.isPostQuantumProtected, "Bob has encapsulated but not yet decapsulated")
         val b2 = p.bob.send("b2")
         assertNotNull(assertIs<PQRatchetHeaderV2>(header(b2)).kemCiphertext)
         assertEquals("b2", p.alice.receive(b2))
@@ -153,6 +155,7 @@ class PQRatchetV2Test {
 
         repeat(3) {
             assertEquals("x$it", p.bob.receive(p.alice.send("x$it")))
+            assertTrue(p.bob.isPostQuantumProtected)
             assertEquals("y$it", p.alice.receive(p.bob.send("y$it")))
         }
     }
