@@ -129,9 +129,10 @@ class XWingPrivateKey private constructor(seed: ByteArray) {
  * 32-byte seed, 1216-byte public key, 1120-byte ciphertext, 32-byte shared secret. The pinned test
  * vectors of the draft's Appendix C are in `XWingTest`.
  *
- * The X25519 half performs no all-zero check, as the draft specifies; the shared secret stays secure while
- * either half holds. Encapsulation applies the FIPS 203 §7.2 check to the ML-KEM half and, beyond the
- * draft, refuses an ML-KEM half that classifies as Kodium's [MlKemVariant.LEGACY].
+ * The X25519 half runs exactly as the draft's pseudocode, which has no all-zero check (the draft neither
+ * requires nor forbids one); the shared secret stays secure while either half holds. Encapsulation
+ * applies the FIPS 203 §7.2 check to the ML-KEM half and, beyond the draft, refuses an ML-KEM half that
+ * classifies as Kodium's [MlKemVariant.LEGACY].
  */
 internal object XWingKem {
     const val SeedSize = 32
