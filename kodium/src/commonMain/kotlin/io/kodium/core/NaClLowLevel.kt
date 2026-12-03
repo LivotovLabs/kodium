@@ -398,7 +398,21 @@ internal object NaClLowLevel {
         o.indices.forEach { o[it] = c[it] }
     }
 
+    /**
+     * X25519 as libsodium does it: the shared point, or -1 when the result is all zero, which happens
+     * exactly when [p] is a low-order point. The zero test runs in constant time. [q] holds the
+     * (all-zero) result either way, so a caller that ignores the status still gets no secret.
+     */
     fun crypto_scalarmult(q: ByteArray, n: ByteArray, p: ByteArray): Int {
+        crypto_scalarmult_unchecked(q, n, p)
+        return isZero32(q)
+    }
+
+    /**
+     * X25519 without the all-zero check, as RFC 7748 defines it. Only for constructions that
+     * specify no check, such as X-Wing, whose security does not rest on the X25519 half alone.
+     */
+    fun crypto_scalarmult_unchecked(q: ByteArray, n: ByteArray, p: ByteArray): Int {
         val z = n.copyOf()
         // The large buffer from the C code, used to hold intermediate and final values.
         // We use a LongArray, but logically it's like gf x[5], where each gf is 16 longs.
@@ -452,8 +466,17 @@ internal object NaClLowLevel {
 
         // 3. Pack the final result.
         pack25519(q, affine_x)
+        z.fill(0)
 
         return 0
+    }
+
+    /** 0 when the 32 bytes at [x] are not all zero, -1 when they are; constant time. */
+    private fun isZero32(x: ByteArray): Int {
+        var d = 0
+        for (i in 0 until 32) d = d or (x[i].toInt() and 0xff)
+        // d == 0 -> (d - 1) has bit 8 set -> -1; d in 1..255 -> 0.
+        return -(((d - 1) ushr 8) and 1)
     }
 
     fun crypto_scalarmult_base(q: ByteArray, n: ByteArray): Int {
@@ -464,21 +487,24 @@ internal object NaClLowLevel {
         randombytes(x, 32)
         return crypto_scalarmult_base(y, x)
     }
+    /** -1 when [y] is a low-order point (all-zero X25519 result); [k] is then not a usable key. */
     fun crypto_box_beforenm(k: ByteArray, y: ByteArray, x: ByteArray): Int {
         val s = ByteArray(32)
-        crypto_scalarmult(s, x, y)
-        return crypto_core_hsalsa20(k, _0, s, sigma)
+        val status = crypto_scalarmult(s, x, y)
+        crypto_core_hsalsa20(k, _0, s, sigma)
+        s.fill(0)
+        return status
     }
     private fun crypto_box_afternm(c: ByteArray, m: ByteArray, d: Long, n: ByteArray, k: ByteArray): Int = crypto_secretbox(c, m, d, n, k)
     private fun crypto_box_open_afternm(m: ByteArray, c: ByteArray, d: Long, n: ByteArray, k: ByteArray): Int = crypto_secretbox_open(m, c, d, n, k)
     fun crypto_box(c: ByteArray, m: ByteArray, d: Long, n: ByteArray, y: ByteArray, x: ByteArray): Int {
         val k = ByteArray(32)
-        crypto_box_beforenm(k, y, x)
+        if (crypto_box_beforenm(k, y, x) != 0) return -1
         return crypto_box_afternm(c, m, d, n, k)
     }
     fun crypto_box_open(m: ByteArray, c: ByteArray, d: Long, n: ByteArray, y: ByteArray, x: ByteArray): Int {
         val k = ByteArray(32)
-        crypto_box_beforenm(k, y, x)
+        if (crypto_box_beforenm(k, y, x) != 0) return -1
         return crypto_box_open_afternm(m, c, d, n, k)
     }
 
@@ -620,12 +646,61 @@ internal object NaClLowLevel {
         M(r[3], r[0], r[1])
         return result
     }
+    // --- Strict Ed25519 input checks (libsodium's, audit A5) ---
+    // Everything they read is public (keys and signatures), so they need not run in constant time.
+
+    /** S < L, the group order (RFC 8032 §5.1.7). S + L verifies like S, so S ≥ L makes signatures malleable. */
+    private fun isCanonicalScalar(s: ByteArray, off: Int): Boolean {
+        for (i in 31 downTo 0) {
+            val a = s[off + i].toInt() and 0xff
+            val b = L[i].toInt()
+            if (a != b) return a < b
+        }
+        return false
+    }
+
+    /** The y coordinate, sign bit ignored, is below p = 2^255 - 19 (libsodium's ge25519_is_canonical). */
+    private fun isCanonicalPointEncoding(s: ByteArray, off: Int): Boolean {
+        if ((s[off + 31].toInt() and 0x7f) != 0x7f) return true
+        for (i in 30 downTo 1) if ((s[off + i].toInt() and 0xff) != 0xff) return true
+        return (s[off].toInt() and 0xff) < 0xed
+    }
+
+    /**
+     * Whether the encoded point lies in the 8-torsion (orders 1, 2, 4 and 8), checked as [8]P = O rather
+     * than against a list of encodings. Null when the bytes do not decode to a curve point at all.
+     */
+    private fun hasSmallOrder(s: ByteArray, off: Int): Boolean? {
+        val q = Array(4) { LongArray(16) }
+        if (unpackneg(q, s.copyOfRange(off, off + 32)) != 0) return null // decodes -P: same order as P
+        add(q, q); add(q, q); add(q, q)
+        val t = ByteArray(32)
+        pack(t, q)
+        if (t[0].toInt() != 1) return false
+        for (i in 1 until 32) if (t[i].toInt() != 0) return false
+        return true
+    }
+
+    /** A 32-byte Ed25519 public key that is canonical, on the curve and not of small order. */
+    fun crypto_sign_is_valid_public_key(pk: ByteArray): Boolean =
+        pk.size == 32 && isCanonicalPointEncoding(pk, 0) && hasSmallOrder(pk, 0) == false
+
+    /**
+     * Verifies a signed message like TweetNaCl, plus libsodium's strict checks: S < L, a canonical public
+     * key not of small order, and an R not of small order. Without them a small-order key and a fixed
+     * signature verify any message, and every signature has a second valid form (audit A5).
+     */
     fun crypto_sign_open(m: ByteArray, sm: ByteArray, n: ULong, pk: ByteArray): Int {
         if (n < 64u) return -1
         val t = ByteArray(32); val h = ByteArray(64)
         val p = Array(4) { LongArray(16) }; val q = Array(4) { LongArray(16) }
         val sm_len = n.toInt()
         val m_len = sm_len - 64
+
+        if (!isCanonicalScalar(sm, 32) || hasSmallOrder(sm, 0) == true || !crypto_sign_is_valid_public_key(pk)) {
+            m.fill(0, 0, m_len)
+            return -1
+        }
 
         // FIX: Refactored to avoid early returns for constant-time behavior.
         var status = unpackneg(q, pk)

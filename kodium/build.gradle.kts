@@ -8,7 +8,13 @@ plugins {
 kotlin {
     jvmToolchain(17)
 
-    androidTarget { publishLibraryVariants("release") }
+    androidTarget {
+        publishLibraryVariants("release")
+        // Run commonTest on ART as well (connectedAndroidTest), not only on the JVM: the ACVP vectors and
+        // the ratchet tests must pass where the library actually ships. Test-only; no effect on the artifact.
+        @OptIn(org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class)
+        instrumentedTestVariant.sourceSetTree.set(org.jetbrains.kotlin.gradle.plugin.KotlinSourceSetTree.test)
+    }
     jvm()
     js {
         browser {
@@ -53,6 +59,10 @@ kotlin {
             implementation(libs.kotlinx.coroutines.test)
         }
 
+        androidInstrumentedTest.dependencies {
+            implementation(libs.androidx.test.runner)
+        }
+
         // Independent ML-KEM implementation for interoperability tests only; never part of the library.
         jvmTest.dependencies {
             implementation(libs.bouncycastle.bcprov)
@@ -77,12 +87,13 @@ android {
 
     defaultConfig {
         minSdk = 21
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 }
 
 mavenPublishing {
     publishToMavenCentral()
-    coordinates("eu.livotov.labs", "kodium", "1.1.0")
+    coordinates("eu.livotov.labs", "kodium", "1.2.0")
 
     pom {
         name = "Kodium"

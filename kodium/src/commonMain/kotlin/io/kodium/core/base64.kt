@@ -50,7 +50,7 @@ fun ByteArray.encodeToBase64WithChecksum(): String = ByteArray(size + CHECKSUM_S
 fun String.decodeBase64WithChecksum(): ByteArray {
     val rawBytes = decodeBase64()
     if (rawBytes.size < CHECKSUM_SIZE) {
-        throw IllegalArgumentException("Too short for checksum: $this")
+        throw IllegalArgumentException("Too short for checksum")
     }
     val checksum = rawBytes.copyOfRange(rawBytes.size - CHECKSUM_SIZE, rawBytes.size)
     val payload = rawBytes.copyOfRange(0, rawBytes.size - CHECKSUM_SIZE)

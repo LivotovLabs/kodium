@@ -62,7 +62,9 @@ val aliceSharedSecret = X3DH.calculateSecretAsInitiator(
 import io.kodium.ratchet.DoubleRatchetSession
 
 // Alice initializes her Double Ratchet session as the sender of the first message.
-// She uses the shared secret and Bob's public Ratchet Key (his Signed PreKey).
+// She uses the shared secret and Bob's public ratchet key, the bundle's `signedPreKey`.
+// Despite the name, Kodium neither signs nor verifies that key: if your protocol needs a signed
+// prekey, sign it with Bob's identity key when publishing and verify the signature before this call.
 val aliceSession = DoubleRatchetSession.initializeAsInitiator(
     sharedSecret = aliceSharedSecret,
     responderRatchetKey = fetchedBobBundle.signedPreKey
@@ -91,7 +93,7 @@ val bobSharedSecret = X3DH.calculateSecretAsResponder(
 )
 
 // Bob initializes his session as the receiver of the first message.
-// He uses the shared secret and his Ratchet Key Pair (his Signed PreKey pair).
+// He uses the shared secret and the key pair behind his bundle's `signedPreKey` (unsigned, see above).
 val bobSession = DoubleRatchetSession.initializeAsResponder(
     sharedSecret = bobSharedSecret,
     responderRatchetKeypair = bobSignedPreKey
@@ -152,7 +154,9 @@ val session = DoubleRatchetSession.initializeAsInitiator(
 
 ## Advanced Usage: Associated Data (AD)
 
-To prevent replay attacks and ensure context binding, you can provide `Associated Data` when encrypting messages. Both the sender and receiver must provide the exact same Associated Data (such as conversation IDs or protocol versions).
+To bind each message to its context, you can provide `Associated Data` when encrypting messages. Both the sender and receiver must provide the exact same Associated Data (such as conversation IDs or protocol versions); a message decrypted with any other value fails.
+
+Associated Data does **not** prevent replays. Replay protection comes from the ratchet itself, which uses each message key once and then forgets it. That holds only while you persist the session state after every successful decrypt: a session restored from an older export accepts the same messages again.
 
 ```kotlin
 val associatedData = "ChatProtocolV1".encodeToByteArray()
@@ -173,7 +177,17 @@ The Double Ratchet algorithm must store "skipped message keys" to handle message
 Kodium automatically manages this using a **Least Recently Used (LRU) eviction policy**:
 *   By default, each session stores up to **2,000** skipped message keys.
 *   When this limit is reached, the oldest skipped key is automatically evicted to make room for new ones.
-*   If an ancient message finally arrives after its key has been evicted, decryption will fail for that specific message, but the session remains healthy for all other traffic.
+*   If an ancient message finally arrives after its key has been evicted, decryption will fail for that specific message; other traffic is unaffected.
+
+### Large gaps
+
+A session derives at most **1,000** keys ahead (`MAX_SKIP`) for any one message, to bound the work an attacker can cause.
+*   **A gap in the sender's previous chain** (more than 1,000 lost messages before the sender's next DH step) no longer blocks anything since Kodium 1.2.0. The first 1,000 keys are kept, the remaining messages of that chain are lost, and the session moves on. Earlier releases rejected every later message of such a session.
+*   **A gap within the sender's current chain** cannot be bridged: messages more than 1,000 past the last one received fail until the sender starts a new chain, which happens once it receives a message from this side. An application should watch for repeated failures from one peer and re-establish the session if the conversation is one-sided.
+
+### Failed decryptions change nothing
+
+Since Kodium 1.2.0, `decrypt` works on a copy of the session state and commits it only when the message authenticates. A forged, corrupted, replayed or out-of-place message fails without touching the session, so you can safely persist the state after every call. Earlier releases could desynchronise an in-memory session when such a message arrived; applications that reloaded the state before every decrypt and saved it only on success were not affected.
 
 ### Configuring the Limit
 You can customize this limit during session initialization if your application requires a different balance between memory usage and out-of-order resilience:

@@ -328,7 +328,7 @@ class DoubleRatchetSession private constructor(
     fun exportToEncryptedString(password: String, keyDerivationIterations: Int = io.kodium.Kodium.PBKDF2_ITERATIONS): Result<String> {
         return try {
             io.kodium.Kodium.encryptSymmetricToEncodedString(password, exportToArray(), keyDerivationIterations)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result.failure(e)
         }
     }
@@ -343,7 +343,7 @@ class DoubleRatchetSession private constructor(
     fun exportToEncryptedString(key: ByteArray): Result<String> {
         return try {
             io.kodium.Kodium.encryptSymmetricToEncodedString(key, exportToArray())
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result.failure(e)
         }
     }
@@ -444,7 +444,7 @@ class DoubleRatchetSession private constructor(
             val ciphertext = RatchetUtils.aeadEncrypt(mk, plaintext, ad)
 
             Result.success(RatchetMessage(header, ciphertext))
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result.failure(e)
         }
     }
@@ -460,6 +460,11 @@ class DoubleRatchetSession private constructor(
      * @return A `Result` containing the decrypted plaintext byte array.
      */
     fun decrypt(message: RatchetMessage, associatedData: ByteArray = ByteArray(0)): Result<ByteArray> {
+        // Transactional (audit A2): every field is reassigned, never mutated in place, except the skipped
+        // keys, so a snapshot restores the session exactly when the message fails to authenticate.
+        val dhs0 = DHs; val dhr0 = DHr; val rk0 = RK; val cks0 = CKs; val ckr0 = CKr
+        val ns0 = Ns; val nr0 = Nr; val pn0 = PN
+        val skipped0 = LinkedHashMap(MKSKIPPED)
         return try {
             val plaintext = trySkippedMessageKeys(message.header, message.ciphertext, associatedData)
             if (plaintext != null) {
@@ -467,7 +472,8 @@ class DoubleRatchetSession private constructor(
             }
 
             if (DHr == null || message.header.dh != DHr) {
-                skipMessageKeys(message.header.pn)
+                // Audit A4: a gap beyond MAX_SKIP loses those messages but must not wedge the session.
+                skipMessageKeys(minOf(message.header.pn, this.Nr + MAX_SKIP))
                 dhRatchet(message.header)
             }
             skipMessageKeys(message.header.n)
@@ -481,7 +487,11 @@ class DoubleRatchetSession private constructor(
             val decrypted = RatchetUtils.aeadDecrypt(mk, message.ciphertext, ad)
                 ?: throw IllegalStateException("Failed to decrypt message (MAC check failed)")
             Result.success(decrypted)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            DHs = dhs0; DHr = dhr0; RK = rk0; CKs = cks0; CKr = ckr0
+            Ns = ns0; Nr = nr0; PN = pn0
+            MKSKIPPED.clear()
+            MKSKIPPED.putAll(skipped0)
             Result.failure(e)
         }
     }
@@ -511,7 +521,7 @@ class DoubleRatchetSession private constructor(
             val bytes = data.decodeBase64WithChecksum()
             val msg = RatchetMessage.deserialize(bytes)
             decrypt(msg, associatedData)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result.failure(e)
         }
     }

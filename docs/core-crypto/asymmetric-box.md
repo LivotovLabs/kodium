@@ -49,3 +49,5 @@ decryptedResult.onSuccess { decryptedBytes ->
     println("Decryption failed or message was forged: ${error.message}")
 }
 ```
+
+Since Kodium 1.2.0, encryption and decryption fail when the other party's X25519 key is a low-order point. Such a key would make the shared secret all zeros, a value anyone can compute. The same check applies to `Kodium.pqc` and the ratchets.

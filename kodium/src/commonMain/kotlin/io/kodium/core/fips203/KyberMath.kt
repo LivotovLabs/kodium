@@ -145,7 +145,7 @@ internal object KyberMath {
         var bitIndex = 0
         var temp = 0
         for(i in vector.indices) {
-            val value = ((mask * montgomeryReduce(vector[i])) + KyberConstants.Q_HALF) / KyberConstants.Q
+            val value = compressCoefficient(montgomeryReduce(vector[i]), bitSize)
 
             for(j in 0 until bitSize) {
                 temp = temp or (((value shr j) and 1) shl bitIndex++)
@@ -157,6 +157,27 @@ internal object KyberMath {
             }
         }
     }
+
+    /**
+     * Compress_d of FIPS 203 (§4.2.1) for one coefficient [u] as returned by [montgomeryReduce]:
+     * `⌊(2^d · u + ⌊q/2⌋) / q⌋`, of which the caller keeps the low [bitSize] bits.
+     *
+     * The coefficient is secret, so this never divides by q: a division's timing depends on its
+     * operands on many CPUs (KyberSlash). `⌊x / q⌋` is computed as `(x · M) >> 40` with
+     * `M = ⌈2^40 / q⌉`, which is exact for every `0 ≤ x < 2^28`. [montgomeryReduce] returns a value
+     * in `[-2^15, 2^15 + q)` for any 32-bit input; adding `10·q` makes it positive, keeps `x` below
+     * 2^28 for every `bitSize ≤ 11`, and changes the result by `10 · 2^d`, which the caller's low
+     * [bitSize] bits drop. `KyberMathCompressTest` checks this against the division for every
+     * such value and bit size.
+     */
+    @JvmSynthetic
+    fun compressCoefficient(u: Int, bitSize: Int): Int {
+        val x = ((u + COMPRESS_OFFSET) shl bitSize) + KyberConstants.Q_HALF
+        return ((x.toLong() * COMPRESS_MULTIPLIER) ushr 40).toInt()
+    }
+
+    private const val COMPRESS_OFFSET = 10 * KyberConstants.Q
+    private const val COMPRESS_MULTIPLIER = 330_282_857L // ⌈2^40 / 3329⌉
 
     @JvmSynthetic
     fun expandMuse(bytes: ByteArray): IntArray {

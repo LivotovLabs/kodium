@@ -235,7 +235,10 @@ object Kodium {
             theirPublicKey: KodiumPqcPublicKey,
             data: String
         ): Result<ByteArray> {
-            return decrypt(mySecretKey, theirPublicKey, data.decodeBase64WithChecksum())
+            return runCatching { data.decodeBase64WithChecksum() }.fold(
+                onSuccess = { decrypt(mySecretKey, theirPublicKey, it) },
+                onFailure = { Result.failure(it) }
+            )
         }
 
         /**
@@ -272,6 +275,58 @@ object Kodium {
         fun verifyDetached(theirPublicKey: KodiumPqcPublicKey, data: ByteArray, signature: ByteArray): Boolean {
             return Kodium.verifyDetached(theirPublicKey.classicalSignPublicKey, data, signature)
         }
+    }
+
+    /**
+     * X-Wing (draft-connolly-cfrg-xwing-kem-11): the hybrid ML-KEM-768 + X25519 KEM, and a one-shot
+     * public-key encryption built on it.
+     *
+     * Use this, not [pqc], for anything new that must withstand a quantum adversary: X-Wing keys are
+     * always FIPS 203, and the shared secret is secure while either ML-KEM-768 or X25519 holds.
+     * [seal] binds the recipient key, the KEM ciphertext, a mandatory context string and optional
+     * associated data, so a sealed blob cannot be re-addressed or replayed into another context.
+     */
+    object xwing {
+        const val PublicKeySize = XWingKem.PublicKeySize
+        const val CiphertextSize = XWingKem.CiphertextSize
+        const val SharedSecretSize = XWingKem.SharedSecretSize
+
+        /** A new X-Wing key pair from the CSPRNG. */
+        fun generateKeyPair(): XWingPrivateKey = XWingPrivateKey.generate()
+
+        /** Encapsulates a fresh shared secret to [publicKey]. Returns (shared secret, 1120-byte ciphertext). */
+        fun encapsulate(publicKey: XWingPublicKey): Result<Pair<ByteArray, ByteArray>> =
+            runCatching { XWingKem.encapsulate(publicKey) }
+
+        /**
+         * Recovers the shared secret from a 1120-byte [ciphertext]. Like ML-KEM, a wrong but well-sized
+         * ciphertext gives a wrong secret rather than an error; authenticate what you derive from it.
+         */
+        fun decapsulate(privateKey: XWingPrivateKey, ciphertext: ByteArray): Result<ByteArray> =
+            runCatching { privateKey.decapsulate(ciphertext) }
+
+        /**
+         * Encrypts [plaintext] to [recipient]. [context] (non-empty, at most 65535 bytes) names the purpose,
+         * e.g. `"MyApp sealed header v2"`; [open] needs the same context and [associatedData].
+         *
+         * Output: `[0x01][X-Wing ciphertext, 1120 bytes][XSalsa20-Poly1305 box]`, 1137 bytes plus the
+         * plaintext. Key and nonce are derived with HKDF-SHA-256 from the X-Wing secret and
+         * `len16(context) ‖ context ‖ SHA-256(recipient key) ‖ SHA-256(ciphertext) ‖ SHA-256(associatedData)`.
+         */
+        fun seal(
+            recipient: XWingPublicKey,
+            context: ByteArray,
+            plaintext: ByteArray,
+            associatedData: ByteArray = ByteArray(0)
+        ): Result<ByteArray> = runCatching { XWingKem.seal(recipient, context, plaintext, associatedData) }
+
+        /** Opens what [seal] produced. Fails on any change to the data, context, associated data or key. */
+        fun open(
+            privateKey: XWingPrivateKey,
+            context: ByteArray,
+            sealed: ByteArray,
+            associatedData: ByteArray = ByteArray(0)
+        ): Result<ByteArray> = runCatching { XWingKem.open(privateKey, context, sealed, associatedData) }
     }
 
     /**
@@ -430,7 +485,10 @@ object Kodium {
         theirPublicKey: KodiumPublicKey,
         data: String
     ): Result<ByteArray> {
-        return decrypt(mySecretKey, theirPublicKey, data.decodeBase64WithChecksum())
+        return runCatching { data.decodeBase64WithChecksum() }.fold(
+            onSuccess = { decrypt(mySecretKey, theirPublicKey, it) },
+            onFailure = { Result.failure(it) }
+        )
     }
 
     /**
@@ -447,26 +505,30 @@ object Kodium {
      *         or an error message on failure.
      */
     fun decrypt(mySecretKey: KodiumPrivateKey, theirPublicKey: KodiumPublicKey, cipher: ByteArray): Result<ByteArray> {
-        val minCipherSize = nacl.Box.NonceSize + nacl.Box.MacSize
+        return try {
+            val minCipherSize = nacl.Box.NonceSize + nacl.Box.MacSize
 
-        if (cipher.size < minCipherSize) {
-            return Result.failure(Error("Failed to decrypt data, invalid cipher size ${cipher.size} (must be at least $minCipherSize bytes)"))
-        }
+            if (cipher.size < minCipherSize) {
+                return Result.failure(Error("Failed to decrypt data, invalid cipher size ${cipher.size} (must be at least $minCipherSize bytes)"))
+            }
 
-        val nonce = cipher.copyOfRange(0, nacl.Box.NonceSize)
-        val msg = cipher.copyOfRange(nacl.Box.NonceSize, cipher.size)
+            val nonce = cipher.copyOfRange(0, nacl.Box.NonceSize)
+            val msg = cipher.copyOfRange(nacl.Box.NonceSize, cipher.size)
 
-        val res = nacl.Box.open(
-            nonce = nonce,
-            theirPublicKey = theirPublicKey.encryptionKey,
-            mySecretKey = mySecretKey.secretKey,
-            box = msg
-        )
+            val res = nacl.Box.open(
+                nonce = nonce,
+                theirPublicKey = theirPublicKey.encryptionKey,
+                mySecretKey = mySecretKey.secretKey,
+                box = msg
+            )
 
-        return if (res == null || res.isEmpty()) {
-            Result.failure(Error("Failed to decrypt data, check your keys and try again"))
-        } else {
-            Result.success(res)
+            if (res == null || res.isEmpty()) {
+                Result.failure(Error("Failed to decrypt data, check your keys and try again"))
+            } else {
+                Result.success(res)
+            }
+        } catch (err: Throwable) {
+            Result.failure(err)
         }
     }
 
@@ -595,7 +657,10 @@ object Kodium {
      *         or an error on failure.
      */
     fun decryptSymmetricFromEncodedString(password: String, data: String, keyDerivationIterations: Int = PBKDF2_ITERATIONS): Result<ByteArray> {
-        return decryptSymmetric(password, data.decodeBase64WithChecksum(), keyDerivationIterations)
+        return runCatching { data.decodeBase64WithChecksum() }.fold(
+            onSuccess = { decryptSymmetric(password, it, keyDerivationIterations) },
+            onFailure = { Result.failure(it) }
+        )
     }
 
     /**
@@ -607,7 +672,10 @@ object Kodium {
      *         or an error on failure.
      */
     fun decryptSymmetricFromEncodedString(key: ByteArray, data: String): Result<ByteArray> {
-        return decryptSymmetric(key, data.decodeBase64WithChecksum())
+        return runCatching { data.decodeBase64WithChecksum() }.fold(
+            onSuccess = { decryptSymmetric(key, it) },
+            onFailure = { Result.failure(it) }
+        )
     }
 
     /**
@@ -735,21 +803,33 @@ object Kodium {
 }
 
 /**
- * Represents a public key used in cryptographic operations within the KMP CryptoKit.
- * This class facilitates the handling of public keys, including importing from
- * and exporting to encoded formats with checksum validation.
+ * A classical public key: an X25519 key for encryption and an Ed25519 key for signatures, 32 bytes each.
+ *
+ * The constructor copies both arrays and checks their sizes; it does not decode the points, so it stays
+ * cheap enough to run for every ratchet header. [importFromEncodedString] also requires a usable Ed25519
+ * key (canonical, on the curve, not of small order); [hasValidSigningKey] checks a key built directly.
+ * Signature verification rejects an unusable key either way.
  */
-data class KodiumPublicKey(val encryptionKey: ByteArray, val signingKey: ByteArray) {
+class KodiumPublicKey(encryptionKey: ByteArray, signingKey: ByteArray) {
+
+    init {
+        require(encryptionKey.size == nacl.Box.PublicKeySize) { "Invalid encryption key size" }
+        require(signingKey.size == nacl.Sign.PublicKeySize) { "Invalid signing key size" }
+    }
+
+    val encryptionKey: ByteArray = encryptionKey.copyOf()
+    val signingKey: ByteArray = signingKey.copyOf()
+
+    /** Whether [signingKey] is a canonical Ed25519 point that is not of small order. */
+    val hasValidSigningKey: Boolean
+        get() = nacl.Sign.isValidPublicKey(signingKey)
 
     companion object {
 
         /**
          * Imports a `KodiumPublicKey` from a Base64-encoded string with a checksum.
          *
-         * This method decodes the input string using Base64 encoding with checksum validation and
-         * attempts to construct a `KodiumPublicKey` instance from the decoded data. If the
-         * input string is invalid or the checksum validation fails, the method returns a `Result`
-         * containing the failure.
+         * The key must be exactly 64 bytes and its Ed25519 half must pass [hasValidSigningKey]. Never throws.
          *
          * @param data A Base64-encoded string with an appended checksum, representing the public key material.
          * @return A `Result` containing a successfully imported `KodiumPublicKey` or an error if the import fails.
@@ -757,9 +837,13 @@ data class KodiumPublicKey(val encryptionKey: ByteArray, val signingKey: ByteArr
         fun importFromEncodedString(data: String): Result<KodiumPublicKey> {
             return try {
                 val material = data.decodeBase64WithChecksum()
-                val encryption = material.copyOfRange(0, nacl.Box.PublicKeySize)
-                val signing = material.copyOfRange(nacl.Box.PublicKeySize, material.size)
-                Result.success(KodiumPublicKey(encryption, signing))
+                require(material.size == nacl.Box.PublicKeySize + nacl.Sign.PublicKeySize) { "Invalid public key size" }
+                val key = KodiumPublicKey(
+                    material.copyOfRange(0, nacl.Box.PublicKeySize),
+                    material.copyOfRange(nacl.Box.PublicKeySize, material.size)
+                )
+                require(key.hasValidSigningKey) { "Invalid Ed25519 public key" }
+                Result.success(key)
             } catch (err: Throwable) {
                 Result.failure(err)
             }
@@ -769,13 +853,8 @@ data class KodiumPublicKey(val encryptionKey: ByteArray, val signingKey: ByteArr
     /**
      * Exports the raw public key material to a Base64-encoded string with a checksum appended.
      *
-     * This method encodes the byte array representing the public key (`material`) using Base64
-     * encoding and appends a checksum to ensure data integrity. The checksum is calculated
-     * using a double SHA-256 hash of the original byte array, with the first four bytes of the
-     * hash serving as the checksum.
-     *
-     * The resulting string is suitable for secure storage or transmission and can subsequently
-     * be imported back into a KodiumKodiumPublicKey object using `importFromEncodedString`.
+     * The checksum is the first four bytes of a double SHA-256 of the key bytes. The result can be
+     * imported back with `importFromEncodedString`.
      *
      * @return A Base64-encoded string representation of the public key material with a checksum attached.
      */
@@ -783,14 +862,8 @@ data class KodiumPublicKey(val encryptionKey: ByteArray, val signingKey: ByteArr
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other == null || this::class != other::class) return false
-
-        other as KodiumPublicKey
-
-        if (!encryptionKey.contentEquals(other.encryptionKey)) return false
-        if (!signingKey.contentEquals(other.signingKey)) return false
-
-        return true
+        if (other !is KodiumPublicKey) return false
+        return encryptionKey.contentEquals(other.encryptionKey) && signingKey.contentEquals(other.signingKey)
     }
 
     override fun hashCode(): Int {
@@ -799,12 +872,15 @@ data class KodiumPublicKey(val encryptionKey: ByteArray, val signingKey: ByteArr
         return result
     }
 
+    override fun toString(): String = "KodiumPublicKey(${exportToEncodedString()})"
 }
 
 class KodiumPrivateKey private constructor(
-    val secretKey: ByteArray,
+    secretKey: ByteArray,
     val publicKeyInstance: KodiumPublicKey
 ) {
+    /** The 32-byte secret: the X25519 secret key and the Ed25519 seed. A copy of what was passed in. */
+    val secretKey: ByteArray = secretKey.copyOf()
 
     companion object {
         /**
@@ -820,7 +896,7 @@ class KodiumPrivateKey private constructor(
         }
 
         /**
-         * Imports a private key from its raw 32-byte representation.
+         * Imports a private key from its raw 32-byte representation, which is copied.
          * The corresponding public key will be derived.
          */
         fun fromRaw(secretKey: ByteArray): KodiumPrivateKey {
@@ -835,20 +911,20 @@ class KodiumPrivateKey private constructor(
 
         /**
          * Imports a private key from an encrypted, Base64-encoded string.
-         * A password MUST be provided.
+         * A password MUST be provided. Never throws.
          */
         fun importFromEncryptedString(data: String, password: String, keyDerivationIterations: Int = Kodium.PBKDF2_ITERATIONS): Result<KodiumPrivateKey> {
-            return Kodium.decryptSymmetric(password, data.decodeBase64WithChecksum(), keyDerivationIterations)
-                .mapCatching { rawSecretKey -> fromRaw(rawSecretKey) }
+            return Kodium.decryptSymmetricFromEncodedString(password, data, keyDerivationIterations)
+                .mapCatching { rawSecretKey -> fromRaw(rawSecretKey).also { rawSecretKey.fill(0) } }
         }
 
         /**
          * Imports a private key from an encrypted, Base64-encoded string.
-         * A precomputed symmetric key MUST be provided.
+         * A precomputed symmetric key MUST be provided. Never throws.
          */
         fun importFromEncryptedString(data: String, key: ByteArray): Result<KodiumPrivateKey> {
-            return Kodium.decryptSymmetric(key, data.decodeBase64WithChecksum())
-                .mapCatching { rawSecretKey -> fromRaw(rawSecretKey) }
+            return Kodium.decryptSymmetricFromEncodedString(key, data)
+                .mapCatching { rawSecretKey -> fromRaw(rawSecretKey).also { rawSecretKey.fill(0) } }
         }
 
         /**
@@ -897,8 +973,7 @@ class KodiumPrivateKey private constructor(
         return secretKey.copyOf()
     }
 
-    // equals and hashCode should now consider both keys if available,
-    // or just the secret key as it's the source of truth.
+    // The secret key is the source of truth; the public key is derived from it.
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is KodiumPrivateKey) return false
@@ -908,23 +983,48 @@ class KodiumPrivateKey private constructor(
     override fun hashCode(): Int {
         return secretKey.contentHashCode()
     }
+
+    override fun toString(): String = "KodiumPrivateKey(redacted)"
 }
 
 /**
- * Represents a Hybrid Post-Quantum Public Key.
+ * Represents a Hybrid Post-Quantum Public Key: X25519 (32 bytes), Ed25519 (32 bytes) and ML-KEM-768
+ * (1184 bytes).
+ *
+ * The constructor copies the arrays and validates sizes and the FIPS 203 §7.2 modulus check of the
+ * ML-KEM half, so [mlKemVariant] never throws. [importFromEncodedString] also requires a usable Ed25519 key.
  */
-data class KodiumPqcPublicKey(
-    val classicalPublicKey: ByteArray,
-    val classicalSignPublicKey: ByteArray,
-    val pqcPublicKey: ByteArray
+class KodiumPqcPublicKey(
+    classicalPublicKey: ByteArray,
+    classicalSignPublicKey: ByteArray,
+    pqcPublicKey: ByteArray
 ) {
+    init {
+        require(classicalPublicKey.size == nacl.Box.PublicKeySize) { "Invalid X25519 public key size" }
+        require(classicalSignPublicKey.size == nacl.Sign.PublicKeySize) { "Invalid Ed25519 public key size" }
+        require(MLKEM.isValidPublicKey(pqcPublicKey)) { "Invalid ML-KEM-768 public key" }
+    }
+
+    val classicalPublicKey: ByteArray = classicalPublicKey.copyOf()
+    val classicalSignPublicKey: ByteArray = classicalSignPublicKey.copyOf()
+    val pqcPublicKey: ByteArray = pqcPublicKey.copyOf()
+
     companion object {
+        /** Total size of an encoded hybrid public key. */
+        const val EncodedSize = 32 + 32 + MLKEM.PublicKeySize
+
+        /**
+         * Imports a hybrid public key: exactly [EncodedSize] bytes, a valid ML-KEM-768 key, and a usable
+         * Ed25519 key. Never throws.
+         */
         fun importFromEncodedString(data: String): Result<KodiumPqcPublicKey> {
             return try {
                 val material = data.decodeBase64WithChecksum()
+                require(material.size == EncodedSize) { "Invalid hybrid public key size" }
                 val classical = material.copyOfRange(0, nacl.Box.PublicKeySize)
                 val classicalSign = material.copyOfRange(nacl.Box.PublicKeySize, nacl.Box.PublicKeySize + nacl.Sign.PublicKeySize)
                 val pqc = material.copyOfRange(nacl.Box.PublicKeySize + nacl.Sign.PublicKeySize, material.size)
+                require(nacl.Sign.isValidPublicKey(classicalSign)) { "Invalid Ed25519 public key" }
                 Result.success(KodiumPqcPublicKey(classical, classicalSign, pqc))
             } catch (err: Throwable) {
                 Result.failure(err)
@@ -937,9 +1037,22 @@ data class KodiumPqcPublicKey(
     /**
      * The [MlKemVariant] of the ML-KEM half, recognised from the key material. Keys generated by
      * Kodium 1.0.0 report [MlKemVariant.LEGACY]; use this to find keys that should be rotated.
+     * Never throws: the constructor has already validated the key.
      */
-    val mlKemVariant: MlKemVariant
-        get() = MLKEM.variantOf(pqcPublicKey)
+    val mlKemVariant: MlKemVariant by lazy { MLKEM.variantOf(this.pqcPublicKey) }
+
+    /**
+     * Returns this key when its ML-KEM half is of [variant], and throws [IllegalArgumentException]
+     * otherwise. Protocols that need real post-quantum security call it with [MlKemVariant.FIPS_203].
+     */
+    fun requireVariant(variant: MlKemVariant): KodiumPqcPublicKey {
+        require(mlKemVariant == variant) { "ML-KEM key is $mlKemVariant, $variant required" }
+        return this
+    }
+
+    /** Whether [classicalSignPublicKey] is a canonical Ed25519 point that is not of small order. */
+    val hasValidSigningKey: Boolean
+        get() = nacl.Sign.isValidPublicKey(classicalSignPublicKey)
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -955,16 +1068,22 @@ data class KodiumPqcPublicKey(
         result = 31 * result + pqcPublicKey.contentHashCode()
         return result
     }
+
+    override fun toString(): String = "KodiumPqcPublicKey(${exportToEncodedString().take(16)}…)"
 }
 
 /**
- * Represents a Hybrid Post-Quantum Private Key.
+ * Represents a Hybrid Post-Quantum Private Key: a 32-byte classical secret and a 2400-byte ML-KEM-768
+ * secret key. Both arrays are copies of what was passed in.
  */
 class KodiumPqcPrivateKey private constructor(
-    val classicalSecretKey: ByteArray,
-    val pqcSecretKey: ByteArray,
+    classicalSecretKey: ByteArray,
+    pqcSecretKey: ByteArray,
     private val publicKeyInstance: KodiumPqcPublicKey
 ) {
+    val classicalSecretKey: ByteArray = classicalSecretKey.copyOf()
+    val pqcSecretKey: ByteArray = pqcSecretKey.copyOf()
+
     companion object {
         /**
          * Generates a new, random hybrid key pair whose ML-KEM half is [MlKemVariant.FIPS_203].
@@ -988,44 +1107,46 @@ class KodiumPqcPrivateKey private constructor(
 
         /**
          * Imports a PQC private key from an encrypted, Base64-encoded string.
-         * A password MUST be provided.
+         * A password MUST be provided. Never throws.
          */
         fun importFromEncryptedString(data: String, password: String, keyDerivationIterations: Int = Kodium.PBKDF2_ITERATIONS): Result<KodiumPqcPrivateKey> {
-            return Kodium.decryptSymmetric(password, data.decodeBase64WithChecksum(), keyDerivationIterations).mapCatching { material ->
-                val classicalSk = material.copyOfRange(0, nacl.Box.SecretKeySize)
-                val pqcSk = material.copyOfRange(nacl.Box.SecretKeySize, material.size)
-
-                fromRaw(classicalSk, pqcSk)
+            return Kodium.decryptSymmetricFromEncodedString(password, data, keyDerivationIterations).mapCatching { material ->
+                try { importFromArray(material).getOrThrow() } finally { material.fill(0) }
             }
         }
 
         /**
          * Imports a PQC private key from an encrypted, Base64-encoded string.
-         * A precomputed symmetric key MUST be provided.
+         * A precomputed symmetric key MUST be provided. Never throws.
          */
         fun importFromEncryptedString(data: String, key: ByteArray): Result<KodiumPqcPrivateKey> {
-            return Kodium.decryptSymmetric(key, data.decodeBase64WithChecksum()).mapCatching { material ->
-                val classicalSk = material.copyOfRange(0, nacl.Box.SecretKeySize)
-                val pqcSk = material.copyOfRange(nacl.Box.SecretKeySize, material.size)
-
-                fromRaw(classicalSk, pqcSk)
+            return Kodium.decryptSymmetricFromEncodedString(key, data).mapCatching { material ->
+                try { importFromArray(material).getOrThrow() } finally { material.fill(0) }
             }
         }
 
         /**
-         * Imports a PQC private key from a raw, unprotected ByteArray.
+         * Imports a PQC private key from a raw, unprotected ByteArray of exactly 32 + 2400 bytes.
          */
         fun importFromArray(data: ByteArray): Result<KodiumPqcPrivateKey> {
             return try {
+                require(data.size == nacl.Box.SecretKeySize + MLKEM.SecretKeySize) { "Invalid hybrid private key size" }
                 val classicalSk = data.copyOfRange(0, nacl.Box.SecretKeySize)
                 val pqcSk = data.copyOfRange(nacl.Box.SecretKeySize, data.size)
-                Result.success(fromRaw(classicalSk, pqcSk))
+                try {
+                    Result.success(fromRaw(classicalSk, pqcSk))
+                } finally {
+                    classicalSk.fill(0)
+                    pqcSk.fill(0)
+                }
             } catch (err: Throwable) {
                 Result.failure(err)
             }
         }
 
         internal fun fromRaw(classicalSk: ByteArray, pqcSk: ByteArray): KodiumPqcPrivateKey {
+            require(classicalSk.size == nacl.Box.SecretKeySize) { "Invalid classical secret key size" }
+            require(pqcSk.size == MLKEM.SecretKeySize) { "Invalid ML-KEM secret key size" }
             val (classicalPk, _) = nacl.Box.keyPairFromSecretKey(classicalSk)
             val (classicalSignPk, _) = nacl.Sign.keyPairFromSeed(classicalSk)
             val pqcPk = MLKEM.getPublicKeyFromSecretKey(pqcSk)
@@ -1080,4 +1201,6 @@ class KodiumPqcPrivateKey private constructor(
         result = 31 * result + pqcSecretKey.contentHashCode()
         return result
     }
+
+    override fun toString(): String = "KodiumPqcPrivateKey(redacted)"
 }

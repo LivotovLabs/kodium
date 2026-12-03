@@ -21,7 +21,8 @@ object PQXDH {
     /**
      * Responder's public bundle for PQXDH.
      * @property identityKey Responder's long-term classical identity public key.
-     * @property pqcKey Responder's long-term hybrid public key. The classical portion acts as the Signed PreKey.
+     * @property pqcKey Responder's long-term hybrid public key. Its X25519 half plays the role of Signal's signed
+     *   prekey in the DH computations, but nothing signs it: authenticate the bundle as a whole.
      * @property oneTimePreKey Responder's classical one-time pre-key public key (optional).
      * @property pqcOneTimePreKey Responder's hybrid one-time pre-key public key (optional).
      */
@@ -58,7 +59,7 @@ object PQXDH {
                     writer.write(0.toByte())
                 }
                 Result.success(writer.toByteArray().encodeToBase64WithChecksum())
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Result.failure(e)
             }
         }
@@ -113,8 +114,10 @@ object PQXDH {
                         KodiumPqcPublicKey(classicalKey, classicalSignKey, pqcBytes)
                     } else null
                     
+                    // Strict key import (audit A5): Ed25519 halves must be usable verification keys.
+                    require(identityKey.hasValidSigningKey && pqcKey.hasValidSigningKey) { "Invalid Ed25519 public key in bundle" }
                     Result.success(PublicBundle(identityKey, pqcKey, oneTimePreKey, pqcOneTimePreKey))
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     Result.failure(e)
                 }
             }
@@ -167,7 +170,7 @@ object PQXDH {
                 }
                 
                 Result.success(writer.toByteArray().encodeToBase64WithChecksum())
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Result.failure(e)
             }
         }
@@ -228,7 +231,7 @@ object PQXDH {
                     } else null
                     
                     Result.success(PQInitiatorPayload(idKey, ephKey, kemCt, pqcKey, kemCt2))
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     Result.failure(e)
                 }
             }
@@ -242,6 +245,9 @@ object PQXDH {
         val masterSecret: ByteArray, // 32-byte resulting key
         val encapsulationPayload: PQInitiatorPayload // To be sent to responder
     ) {
+        /** Never prints [masterSecret]. */
+        override fun toString(): String = "PQSharedSecret(masterSecret=redacted, encapsulationPayload=$encapsulationPayload)"
+
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is PQSharedSecret) return false
