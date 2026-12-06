@@ -35,7 +35,7 @@ Write once, encrypt everywhere. Even in a post-quantum world.
 
 *   **Pure Kotlin:** No JNI, no C interop headaches, no complex build scripts for native binaries. Just pure Kotlin code running everywhere.
 *   **TweetNaCl Core:** Built on the solid foundation of the TweetNaCl crypto suite, known for its security and simplicity.
-*   **Post-Quantum Ready:** Hybrid cryptographic primitives combining classical X25519 with FIPS 203 (ML-KEM) to protect against future quantum computers. Note that symmetric encryption (SecretBox) is naturally quantum-resistant.
+*   **Post-Quantum Ready:** Hybrid cryptographic primitives combining classical X25519 with FIPS 203 (ML-KEM) to protect against future quantum computers: X-Wing, and a Double Ratchet whose every step mixes in a fresh ML-KEM-768 secret (ratchet v2). Note that symmetric encryption (SecretBox) is naturally quantum-resistant.
 *   **Double Ratchet:** Includes a full implementation of the Double Ratchet Algorithm and X3DH for secure End-to-End Encryption (E2EE), featuring a built-in LRU policy for skipped message keys to prevent memory exhaustion.
 *   **Multiplatform Native:** First-class support for Android, iOS, JVM, JavaScript (Browser/Node), Wasm, Linux, macOS, and Windows.
 *   **Developer Friendly:** Simple, opinionated APIs for common tasks (Box, SecretBox, Signatures).
@@ -43,6 +43,30 @@ Write once, encrypt everywhere. Even in a post-quantum world.
 ---
 
 ## 📝 Release Notes
+
+### v1.2.0
+*   **Post-Quantum Ratchet v2:** `PQDoubleRatchetSession` gains an ephemeral-KEM ratchet. Every DH step carries a fresh FIPS 203 ML-KEM-768 key, the peer encapsulates to it (never to a long-term key), and the KEM secret, key and ciphertext are bound into the root-key KDF. A session becomes post-quantum from its first completed KEM step on (`isPostQuantumProtected`), even when both long-term keys are LEGACY 1.0.0 keys. Existing v1 sessions move to v2 in place, keeping their root-key chain and needing no new identity keys: call `enableV2()` once the peer is known to run 1.2.0+, or start new sessions with `version = PQRatchetVersion.V2`. v2 is sticky: once the peer has sent v2, v1 can no longer start a chain. Without `enableV2()` a session speaks v1 exactly as before. See [Ratchet v1 and v2](docs/pqc/post-quantum-cryptography.md#ratchet-v1-and-v2).
+*   **X-Wing:** `Kodium.xwing` implements the X-Wing hybrid KEM (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-11, verified against the draft's vectors). It also offers `seal` / `open`, a one-shot public-key encryption with a mandatory context string, bound to the recipient key, the ciphertext and optional associated data.
+*   **Transactional decryption:** Both ratchets now decrypt on a copy of the session state and commit only after the message authenticates. A forged, replayed or corrupted message no longer desynchronises an in-memory session.
+*   **Large gaps no longer wedge a session:** More than 1,000 lost messages in a peer's previous chain used to block every later message. The session now keeps the first 1,000 keys and moves on.
+*   **Strict Ed25519 verification:** Verification now rejects non-canonical `S` (malleable signatures), non-canonical or small-order public keys, and small-order `R`, like libsodium. Imports of public keys and PQXDH bundles reject such keys. Honest keys and signatures are unaffected.
+*   **X25519 low-order points:** An all-zero X25519 result now fails, checked in constant time, in `Kodium.encrypt`/`decrypt`, `Kodium.pqc` and the ratchets. X-Wing runs X25519 exactly as the draft's pseudocode does, which has no such check; its shared secret does not rest on X25519 alone.
+*   **Constant-time ML-KEM compression:** The division by q on secret coefficients (KyberSlash) is replaced by a multiply-and-shift. It is exhaustively tested against the division over every reachable input.
+*   **Hardening:** Result-returning APIs no longer throw on malformed input. Key constructors copy the caller's arrays. Hybrid public keys are validated on construction (exact sizes, FIPS 203 modulus check), so `mlKemVariant` never throws, and `requireVariant(MlKemVariant.FIPS_203)` lets protocols insist on real ML-KEM keys. `PQSharedSecret` and private keys no longer print secrets. Base64 errors no longer echo their input. PQXDH zeroes its intermediate DH outputs, ML-KEM shared secrets and key material, and the initiator's ephemeral secret, before it returns.
+*   **Session state format:** A versioned layout is used from this release on. It still begins with the own long-term key, so applications that store the state without that block keep working. A v1 responder's state no longer contains its long-term classical secret outside that block. States written by 1.0.x and 1.1.x import unchanged; 1.1 and older cannot read states written by 1.2.
+*   **BREAKING (source):** `PQRatchetMessage.header` is now a `PQRatchetMessageHeader` (`PQRatchetHeader` for v1, `PQRatchetHeaderV2` for v2). `KodiumPublicKey` and `KodiumPqcPublicKey` are no longer data classes, so they have no `copy()` or destructuring. Their constructors reject wrong sizes, and the hybrid constructor also rejects an ML-KEM key that fails the FIPS 203 modulus check. `KodiumPqcPrivateKey.importFromArray` requires exactly 2,432 bytes.
+*   **Docs:** Corrected the "Signed PreKey" wording (Kodium never signs or verifies prekeys), the claim that associated data prevents replays, the PQ header sizes and the public-key sizes (64 bytes classical, 1,248 bytes hybrid).
+
+
+**Upgrading from 1.1.0 or 1.0.0:** no new keys are needed. Existing keys, stored ciphertexts, PQXDH bundles and persisted sessions keep working, and until you call `enableV2()` nothing changes on the wire. Check these points before you roll out:
+
+*   **Enable v2 only when the peer runs 1.2.0 or later.** Kodium 1.1.0 and older cannot read v2 messages. Once a peer has sent v2, the session cannot go back to v1.
+*   **Saved sessions cannot be rolled back.** Kodium 1.1.0 and older cannot read a session state saved by 1.2.0. Keep the old states if you might downgrade the library.
+*   **Stored peer keys must match byte for byte.** v2 binds a hash of both sides' complete long-term hybrid public keys. v1 never used the peer key's Ed25519 half, so a stored peer key that differs there works in v1 but makes v2 fail in one direction once the session upgrades. Before you call `enableV2()`, check that each stored peer key equals the key the peer actually uses.
+*   **Stricter checks on input.** Ed25519 verification and key imports reject non-canonical signatures and small-order keys, and an all-zero X25519 result fails. Honest keys and signatures are unaffected, but signatures from lenient third-party signers may now fail. `KodiumPqcPrivateKey.importFromArray` takes exactly 2,432 bytes. Result-returning APIs now report malformed input as a failure instead of throwing.
+*   **Source changes.** Recompile against the breaking changes listed above: the type of `PQRatchetMessage.header`, and public keys that are no longer data classes.
+*   **Peers still on 1.0.0.** The 1.1.0 caveat still applies: 1.0.0 peers cannot encrypt to FIPS 203 keys, so keys they must reach need `MlKemVariant.LEGACY`.
+*   **X-Wing is new and separate.** It refuses LEGACY ML-KEM keys, and it does not interoperate with BouncyCastle 1.80, which implements an older draft.
 
 ### v1.1.0
 *   **ML-KEM Conformance Fix ([#11](https://github.com/LivotovLabs/kodium/issues/11)):** ML-KEM's matrix and noise sampling read the fixed-length SHAKE digest instead of the XOF output, so most of the sampled coefficients were zero. Keys were weak and did not interoperate with other ML-KEM implementations. New keys now follow NIST FIPS 203 exactly, verified against the NIST ACVP known answers and against BouncyCastle.
@@ -117,11 +141,13 @@ Write once, encrypt everywhere. Even in a post-quantum world.
 
 *   **End-to-End Encryption:** Double Ratchet Algorithm & X3DH (Extended Triple Diffie-Hellman).
 *   **Post-Quantum Hybrid Encryption:** FIPS 203 (ML-KEM-768) + Curve25519 authenticated encryption.
+*   **Post-Quantum Double Ratchet:** A ratchet whose every DH step mixes in a fresh ML-KEM-768 secret (v2), with in-place upgrade of existing v1 sessions.
+*   **X-Wing:** The X-Wing hybrid KEM (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-11) and a one-shot `seal` / `open` built on it.
 *   **Public-Key Cryptography (Box):** Authenticated encryption using Curve25519, XSalsa20, and Poly1305.
 *   **Secret-Key Cryptography (SecretBox):** Authenticated encryption using XSalsa20 and Poly1305.
 *   **Digital Signatures:** Ed25519 high-speed, high-security signatures.
-*   **Key Management:** Secure generation, import, and export of keys (Raw & Base58Check).
-*   **Utils:** Robust Base58Check encoding/decoding and HKDF (RFC 5869).
+*   **Key Management:** Secure generation, import, and export of keys (Raw & Base64Check).
+*   **Utils:** Robust Base64Check encoding/decoding and HKDF (RFC 5869).
 
 ---
 
@@ -131,12 +157,12 @@ Add Kodium to your common module's dependencies.
 
 **Gradle (Kotlin DSL)**
 ```kotlin
-implementation("eu.livotov.labs:kodium:1.1.0")
+implementation("eu.livotov.labs:kodium:1.2.0")
 ```
 
 **Gradle (Groovy)**
 ```groovy
-implementation 'eu.livotov.labs:kodium:1.1.0'
+implementation 'eu.livotov.labs:kodium:1.2.0'
 ```
 
 **Maven**
@@ -144,7 +170,7 @@ implementation 'eu.livotov.labs:kodium:1.1.0'
 <dependency>
     <groupId>eu.livotov.labs</groupId>
     <artifactId>kodium</artifactId>
-    <version>1.1.0</version>
+    <version>1.2.0</version>
 </dependency>
 ```
 

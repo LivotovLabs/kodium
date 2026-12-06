@@ -3,7 +3,6 @@ package io.kodium.core
 import io.kodium.KodiumPqcPrivateKey
 import io.kodium.KodiumPqcPublicKey
 import io.kodium.KodiumPrivateKey
-import io.kodium.KodiumPublicKey
 import io.kodium.core.fips203.KyberEncapsulationKey
 import io.kodium.core.fips203.MLKEM_768
 import io.kodium.core.fips203.RandomProvider
@@ -74,15 +73,13 @@ fun PQDoubleRatchetSession.Companion.initializeAsInitiatorForTesting(
     val rk = kdfResult.sliceArray(0 until 32)
     val cks = kdfResult.sliceArray(32 until 64)
 
-    return PQDoubleRatchetSession(
+    return PQDoubleRatchetSession.v1InitiatorFromParts(
         ourPqcKey = ourPqcPrivateKey,
         theirPqcPublicKey = responderPqcPublicKey,
-        DHs = dhs,
-        CTs = kemCiphertext,
-        DHr = KodiumPublicKey(responderPqcPublicKey.classicalPublicKey, responderPqcPublicKey.classicalSignPublicKey),
-        RK = rk,
-        CKs = cks,
-        CKr = null,
+        dhs = dhs,
+        cts = kemCiphertext,
+        rk = rk,
+        cks = cks,
         applicationInfo = applicationInfo
     )
 }

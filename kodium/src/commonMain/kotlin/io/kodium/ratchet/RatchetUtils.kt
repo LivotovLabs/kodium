@@ -159,19 +159,41 @@ internal class ByteWriter {
         bytes[position++] = i.toByte()
     }
 
+    fun writeU16(i: Int) {
+        require(i in 0..0xFFFF) { "Value does not fit in 16 bits" }
+        ensureCapacity(2)
+        bytes[position++] = (i shr 8).toByte()
+        bytes[position++] = i.toByte()
+    }
+
+    /** A 2-byte length, then the bytes; null is written as length 0. */
+    fun writeLengthPrefixed(b: ByteArray?) {
+        writeU16(b?.size ?: 0)
+        if (b != null) write(b)
+    }
+
     private fun ensureCapacity(size: Int) {
         if (position + size > bytes.size) {
             val newBytes = ByteArray(maxOf(bytes.size * 2, position + size))
             bytes.copyInto(newBytes)
+            bytes.fill(0) // the old buffer may hold secrets
             bytes = newBytes
         }
     }
 
     fun toByteArray(): ByteArray = bytes.sliceArray(0 until position)
+
+    /** Zeroes the internal buffer; call it once the result has been taken when secrets were written. */
+    fun wipe() {
+        bytes.fill(0)
+        position = 0
+    }
 }
 
 internal class ByteReader(private val bytes: ByteArray) {
     private var position = 0
+
+    val remaining: Int get() = bytes.size - position
 
     fun readByte(): Byte {
         if (position >= bytes.size) throw IllegalStateException("EOF")
@@ -179,10 +201,18 @@ internal class ByteReader(private val bytes: ByteArray) {
     }
 
     fun readBytes(size: Int): ByteArray {
-        if (position + size > bytes.size) throw IllegalStateException("EOF")
+        if (size < 0) throw IllegalStateException("Negative length")
+        if (size > bytes.size - position) throw IllegalStateException("EOF")
         val result = bytes.sliceArray(position until position + size)
         position += size
         return result
+    }
+
+    fun readU16(): Int {
+        if (position + 2 > bytes.size) throw IllegalStateException("EOF")
+        val b1 = bytes[position++].toInt() and 0xFF
+        val b2 = bytes[position++].toInt() and 0xFF
+        return (b1 shl 8) or b2
     }
 
     fun readInt(): Int {

@@ -111,7 +111,10 @@ object nacl {
             require(theirPublicKey.size == PublicKeySize) { "Invalid public key size" }
             require(mySecretKey.size == SecretKeySize) { "Invalid secret key size" }
             val k = ByteArray(SecretBox.KeySize)
-            NaClLowLevel.crypto_box_beforenm(k, theirPublicKey, mySecretKey)
+            if (NaClLowLevel.crypto_box_beforenm(k, theirPublicKey, mySecretKey) != 0) {
+                k.fill(0)
+                throw IllegalArgumentException("Public key is a low-order point (X25519 all-zero result)")
+            }
             return k
         }
 
@@ -128,9 +131,11 @@ object nacl {
          * The full open operation: Decrypts a message from a sender.
          */
         fun open(box: ByteArray, nonce: ByteArray, theirPublicKey: ByteArray, mySecretKey: ByteArray): ByteArray? {
-            // Use the exposed beforenm function
-            val k = beforenm(theirPublicKey, mySecretKey)
-            return SecretBox.open(box, nonce, k)
+            require(theirPublicKey.size == PublicKeySize) { "Invalid public key size" }
+            require(mySecretKey.size == SecretKeySize) { "Invalid secret key size" }
+            val k = ByteArray(SecretBox.KeySize)
+            if (NaClLowLevel.crypto_box_beforenm(k, theirPublicKey, mySecretKey) != 0) return null
+            return SecretBox.open(box, nonce, k).also { k.fill(0) }
         }
     }
 
@@ -167,6 +172,12 @@ object nacl {
          * Verifies a 64-byte detached signature against a message and public key.
          * Returns true if valid, false otherwise.
          */
+        /**
+         * Whether [publicKey] is acceptable as an Ed25519 verification key: 32 bytes, a canonical encoding of
+         * a curve point, and not of small order. [verifyDetached] rejects every other key.
+         */
+        fun isValidPublicKey(publicKey: ByteArray): Boolean = NaClLowLevel.crypto_sign_is_valid_public_key(publicKey)
+
         fun verifyDetached(signature: ByteArray, message: ByteArray, publicKey: ByteArray): Boolean {
             require(signature.size == SignatureSize) { "Invalid signature size" }
             require(publicKey.size == PublicKeySize) { "Invalid public key size" }

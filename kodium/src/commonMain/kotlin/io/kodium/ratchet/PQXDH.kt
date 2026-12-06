@@ -21,7 +21,8 @@ object PQXDH {
     /**
      * Responder's public bundle for PQXDH.
      * @property identityKey Responder's long-term classical identity public key.
-     * @property pqcKey Responder's long-term hybrid public key. The classical portion acts as the Signed PreKey.
+     * @property pqcKey Responder's long-term hybrid public key. Its X25519 half plays the role of Signal's signed
+     *   prekey in the DH computations, but nothing signs it: authenticate the bundle as a whole.
      * @property oneTimePreKey Responder's classical one-time pre-key public key (optional).
      * @property pqcOneTimePreKey Responder's hybrid one-time pre-key public key (optional).
      */
@@ -58,7 +59,7 @@ object PQXDH {
                     writer.write(0.toByte())
                 }
                 Result.success(writer.toByteArray().encodeToBase64WithChecksum())
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Result.failure(e)
             }
         }
@@ -113,8 +114,10 @@ object PQXDH {
                         KodiumPqcPublicKey(classicalKey, classicalSignKey, pqcBytes)
                     } else null
                     
+                    // Strict key import (audit A5): Ed25519 halves must be usable verification keys.
+                    require(identityKey.hasValidSigningKey && pqcKey.hasValidSigningKey) { "Invalid Ed25519 public key in bundle" }
                     Result.success(PublicBundle(identityKey, pqcKey, oneTimePreKey, pqcOneTimePreKey))
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     Result.failure(e)
                 }
             }
@@ -167,7 +170,7 @@ object PQXDH {
                 }
                 
                 Result.success(writer.toByteArray().encodeToBase64WithChecksum())
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Result.failure(e)
             }
         }
@@ -228,7 +231,7 @@ object PQXDH {
                     } else null
                     
                     Result.success(PQInitiatorPayload(idKey, ephKey, kemCt, pqcKey, kemCt2))
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     Result.failure(e)
                 }
             }
@@ -242,6 +245,9 @@ object PQXDH {
         val masterSecret: ByteArray, // 32-byte resulting key
         val encapsulationPayload: PQInitiatorPayload // To be sent to responder
     ) {
+        /** Never prints [masterSecret]. */
+        override fun toString(): String = "PQSharedSecret(masterSecret=redacted, encapsulationPayload=$encapsulationPayload)"
+
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is PQSharedSecret) return false
@@ -274,49 +280,46 @@ object PQXDH {
         info: ByteArray = INFO_PQXDH
     ): PQSharedSecret {
         val initiatorEphemeralKey = KodiumPrivateKey.generate()
+        // Every DH output and KEM shared secret, in IKM order; all are zeroed on the way out.
+        val secrets = ArrayList<ByteArray>(6)
+        try {
+            // dh1 = DH(IK_A, SPK_B)
+            secrets += RatchetUtils.dh(initiatorIdentityKey.secretKey, responderBundle.pqcKey.classicalPublicKey)
+            // dh2 = DH(EK_A, IK_B)
+            secrets += RatchetUtils.dh(initiatorEphemeralKey.secretKey, responderBundle.identityKey.encryptionKey)
+            // dh3 = DH(EK_A, SPK_B)
+            secrets += RatchetUtils.dh(initiatorEphemeralKey.secretKey, responderBundle.pqcKey.classicalPublicKey)
+            if (responderBundle.oneTimePreKey != null) {
+                // dh4 = DH(EK_A, OPK_B)
+                secrets += RatchetUtils.dh(initiatorEphemeralKey.secretKey, responderBundle.oneTimePreKey.encryptionKey)
+            }
 
-        // dh1 = DH(IK_A, SPK_B)
-        val dh1 = RatchetUtils.dh(initiatorIdentityKey.secretKey, responderBundle.pqcKey.classicalPublicKey)
-        // dh2 = DH(EK_A, IK_B)
-        val dh2 = RatchetUtils.dh(initiatorEphemeralKey.secretKey, responderBundle.identityKey.encryptionKey)
-        // dh3 = DH(EK_A, SPK_B)
-        val dh3 = RatchetUtils.dh(initiatorEphemeralKey.secretKey, responderBundle.pqcKey.classicalPublicKey)
+            // PQC Encapsulation
+            val (sharedSecretPqc, kemCiphertext) = MLKEM.encapsulate(responderBundle.pqcKey.pqcPublicKey)
+            secrets += sharedSecretPqc
 
-        var dhOut = dh1 + dh2 + dh3
-        if (responderBundle.oneTimePreKey != null) {
-            // dh4 = DH(EK_A, OPK_B)
-            val dh4 = RatchetUtils.dh(initiatorEphemeralKey.secretKey, responderBundle.oneTimePreKey.encryptionKey)
-            dhOut += dh4
+            var kemCiphertext2: ByteArray? = null
+            if (responderBundle.pqcOneTimePreKey != null) {
+                val (sharedSecretPqc2, ciphertext2) = MLKEM.encapsulate(responderBundle.pqcOneTimePreKey.pqcPublicKey)
+                secrets += sharedSecretPqc2
+                kemCiphertext2 = ciphertext2
+            }
+
+            val masterSecret = mixSecrets(secrets, info)
+
+            val payload = PQInitiatorPayload(
+                identityKey = initiatorIdentityKey.getPublicKey(),
+                ephemeralKey = initiatorEphemeralKey.getPublicKey(),
+                kemCiphertext = kemCiphertext,
+                pqcPublicKey = initiatorPqcKey.getPublicKey(),
+                kemCiphertext2 = kemCiphertext2
+            )
+
+            return PQSharedSecret(masterSecret, payload)
+        } finally {
+            secrets.forEach { it.fill(0) }
+            initiatorEphemeralKey.secretKey.fill(0) // never leaves this function; its public key is kept apart
         }
-
-        // PQC Encapsulation
-        val (sharedSecretPqc, kemCiphertext) = MLKEM.encapsulate(responderBundle.pqcKey.pqcPublicKey)
-
-        var sharedSecretPqc2: ByteArray? = null
-        var kemCiphertext2: ByteArray? = null
-        if (responderBundle.pqcOneTimePreKey != null) {
-            val result = MLKEM.encapsulate(responderBundle.pqcOneTimePreKey.pqcPublicKey)
-            sharedSecretPqc2 = result.first
-            kemCiphertext2 = result.second
-        }
-
-        // Mix all secrets
-        val masterSecret = HKDF.deriveSecrets(
-            salt = ByteArray(32) { 0 },
-            ikm = dhOut + sharedSecretPqc + (sharedSecretPqc2 ?: ByteArray(0)),
-            info = info,
-            length = 32
-        )
-
-        val payload = PQInitiatorPayload(
-            identityKey = initiatorIdentityKey.getPublicKey(),
-            ephemeralKey = initiatorEphemeralKey.getPublicKey(),
-            kemCiphertext = kemCiphertext,
-            pqcPublicKey = initiatorPqcKey.getPublicKey(),
-            kemCiphertext2 = kemCiphertext2
-        )
-
-        return PQSharedSecret(masterSecret, payload)
     }
 
     /**
@@ -337,36 +340,50 @@ object PQXDH {
         responderPqcOneTimePreKey: KodiumPqcPrivateKey? = null,
         info: ByteArray = INFO_PQXDH
     ): ByteArray {
-        // dh1 = DH(SPK_B, IK_A)
-        val dh1 = RatchetUtils.dh(responderPqcKey.classicalSecretKey, initiatorPayload.identityKey.encryptionKey)
-        // dh2 = DH(IK_B, EK_A)
-        val dh2 = RatchetUtils.dh(responderIdentityKey.secretKey, initiatorPayload.ephemeralKey.encryptionKey)
-        // dh3 = DH(SPK_B, EK_A)
-        val dh3 = RatchetUtils.dh(responderPqcKey.classicalSecretKey, initiatorPayload.ephemeralKey.encryptionKey)
+        // Every DH output and KEM shared secret, in IKM order; all are zeroed on the way out.
+        val secrets = ArrayList<ByteArray>(6)
+        try {
+            // dh1 = DH(SPK_B, IK_A)
+            secrets += RatchetUtils.dh(responderPqcKey.classicalSecretKey, initiatorPayload.identityKey.encryptionKey)
+            // dh2 = DH(IK_B, EK_A)
+            secrets += RatchetUtils.dh(responderIdentityKey.secretKey, initiatorPayload.ephemeralKey.encryptionKey)
+            // dh3 = DH(SPK_B, EK_A)
+            secrets += RatchetUtils.dh(responderPqcKey.classicalSecretKey, initiatorPayload.ephemeralKey.encryptionKey)
+            if (responderOneTimePreKey != null) {
+                // dh4 = DH(OPK_B, EK_A)
+                secrets += RatchetUtils.dh(responderOneTimePreKey.secretKey, initiatorPayload.ephemeralKey.encryptionKey)
+            }
 
-        var dhOut = dh1 + dh2 + dh3
-        if (responderOneTimePreKey != null) {
-            // dh4 = DH(OPK_B, EK_A)
-            val dh4 = RatchetUtils.dh(responderOneTimePreKey.secretKey, initiatorPayload.ephemeralKey.encryptionKey)
-            dhOut += dh4
+            // PQC Decapsulation
+            secrets += MLKEM.decapsulate(initiatorPayload.kemCiphertext, responderPqcKey.pqcSecretKey)
+                ?: throw IllegalStateException("ML-KEM decapsulation failed")
+
+            if (responderPqcOneTimePreKey != null && initiatorPayload.kemCiphertext2 != null) {
+                secrets += MLKEM.decapsulate(initiatorPayload.kemCiphertext2, responderPqcOneTimePreKey.pqcSecretKey)
+                    ?: throw IllegalStateException("ML-KEM decapsulation failed for OPK")
+            }
+
+            return mixSecrets(secrets, info)
+        } finally {
+            secrets.forEach { it.fill(0) }
         }
+    }
 
-        // PQC Decapsulation
-        val sharedSecretPqc = MLKEM.decapsulate(initiatorPayload.kemCiphertext, responderPqcKey.pqcSecretKey)
-            ?: throw IllegalStateException("ML-KEM decapsulation failed")
-
-        var sharedSecretPqc2: ByteArray? = null
-        if (responderPqcOneTimePreKey != null && initiatorPayload.kemCiphertext2 != null) {
-            sharedSecretPqc2 = MLKEM.decapsulate(initiatorPayload.kemCiphertext2, responderPqcOneTimePreKey.pqcSecretKey)
-                ?: throw IllegalStateException("ML-KEM decapsulation failed for OPK")
+    /**
+     * SK = HKDF(salt = 0^32, IKM = DH1 ‖ DH2 ‖ DH3 [‖ DH4] ‖ SS1 [‖ SS2], info, 32).
+     * The IKM is assembled in a buffer of its own, which is zeroed before returning.
+     */
+    private fun mixSecrets(secrets: List<ByteArray>, info: ByteArray): ByteArray {
+        val ikm = ByteArray(secrets.sumOf { it.size })
+        try {
+            var position = 0
+            for (secret in secrets) {
+                secret.copyInto(ikm, position)
+                position += secret.size
+            }
+            return HKDF.deriveSecrets(salt = ByteArray(32), ikm = ikm, info = info, length = 32)
+        } finally {
+            ikm.fill(0)
         }
-
-        // Mix all secrets
-        return HKDF.deriveSecrets(
-            salt = ByteArray(32) { 0 },
-            ikm = dhOut + sharedSecretPqc + (sharedSecretPqc2 ?: ByteArray(0)),
-            info = info,
-            length = 32
-        )
     }
 }

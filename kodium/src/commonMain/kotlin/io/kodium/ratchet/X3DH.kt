@@ -42,7 +42,7 @@ object X3DH {
                     writer.write(0.toByte())
                 }
                 Result.success(writer.toByteArray().encodeToBase64WithChecksum())
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Result.failure(e)
             }
         }
@@ -80,7 +80,7 @@ object X3DH {
                     val oneTimePreKey = if (hasOneTime) KodiumPublicKey(reader.readBytes(32), reader.readBytes(32)) else null
                     
                     Result.success(PublicBundle(identityKey, signedPreKey, oneTimePreKey))
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     Result.failure(e)
                 }
             }

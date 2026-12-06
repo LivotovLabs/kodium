@@ -56,6 +56,15 @@ if (isValid) {
 }
 ```
 
+### Strict verification
+
+Since Kodium 1.2.0, verification applies libsodium's strict checks on top of RFC 8032:
+* the scalar `S` must be below the group order, so no signature has a second valid encoding;
+* the public key must be a canonical encoding of a curve point that is not of small order;
+* the signature's `R` must not be of small order.
+
+Without these checks, a small-order public key together with a fixed signature verified *any* message. Honest keys and signatures are unaffected. `KodiumPublicKey.importFromEncodedString`, `KodiumPqcPublicKey.importFromEncodedString` and `PQXDH.PublicBundle.importFromEncodedString` reject such keys at import, and `nacl.Sign.isValidPublicKey` checks raw key bytes.
+
 ## Post-Quantum Signatures
 
 *Note: While Kodium supports Post-Quantum encapsulation (ML-KEM) for encryption, Post-Quantum Digital Signatures (ML-DSA) are not yet integrated. When you call `Kodium.pqc.signDetachedToEncodedString`, Kodium falls back to using the highly secure classical Ed25519 component of your hybrid key pair.*
