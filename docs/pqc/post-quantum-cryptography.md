@@ -56,8 +56,8 @@ val importedRawSk = KodiumPqcPrivateKey.importFromArray(rawPrivKey).getOrThrow()
 **Key Size Reference:**
 | Key Type | Raw Size (approx) | Base64 Encoded Size |
 | :--- | :--- | :--- |
-| **Classical PK** | 32 Bytes | ~44 chars |
-| **Hybrid PQC PK** | 1,216 Bytes | ~1,600 chars |
+| **Classical PK** | 64 Bytes (X25519 + Ed25519) | ~92 chars |
+| **Hybrid PQC PK** | 1,248 Bytes (X25519 + Ed25519 + ML-KEM-768) | ~1,672 chars |
 
 ### 3. ML-KEM Variants and Kodium 1.0.0 Compatibility
 
