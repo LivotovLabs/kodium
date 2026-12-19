@@ -35,6 +35,14 @@ To run tests across all configured platforms (JVM, JS, Android, Native):
 ./gradlew check
 ```
 
+Before you rely on it, know its limits (tracked in [#19](https://github.com/LivotovLabs/kodium/issues/19)):
+- **It is slow:** the full run takes more than two hours, mostly in the classical fuzz tests on iOS and JS.
+- **Known timeout on Kotlin/Native:** `DoubleRatchetPropertyTest.testFuzzingAlternatingMessaging` exceeds its 600 s limit there.
+- **JS browser tests:** `jsBrowserTest` needs a local ChromeHeadless.
+- **Skipped targets:** targets the host cannot run are skipped. On a Mac that means Linux and Windows, and iOS x64 on Apple Silicon.
+
+Before a release, run `jvmTest` and `iosSimulatorArm64Test` in full, plus the suites your change touches on JS, for example `./gradlew :kodium:jsNodeTest --tests "io.kodium.ratchet.PQRatchetV2Test"`.
+
 #### Target-Specific Tests
 You can run tests for specific platforms to save time during development:
 
@@ -83,28 +91,36 @@ To update the documentation for publication:
 
 ## Publishing to Maven Central
 
-Kodium is published to Maven Central using the `com.vanniktech.maven.publish` plugin.
+Kodium is published through the [Central Portal](https://central.sonatype.com/) with the `com.vanniktech.maven.publish` plugin (0.34.0, `publishToMavenCentral()`). The old OSSRH service (`oss.sonatype.org`) is no longer used.
 
 ### Prerequisites for Publishing
 
-To publish a new version, you need to provide the following properties in your `local.properties` file or as environment variables:
+Set these properties in `~/.gradle/gradle.properties` (or as `ORG_GRADLE_PROJECT_*` environment variables). Never put them in the repository.
 
-- `mavenCentralUsername`: Your Sonatype OSSRH username.
-- `mavenCentralPassword`: Your Sonatype OSSRH password or token.
-- `signing.keyId`: The last 8 characters of your GPG key ID.
-- `signing.password`: Your GPG key passphrase.
-- `signing.key`: Your ASCII-armored GPG private key (or use `signing.secretKeyRingFile` pointing to your `.gpg` file).
+- `mavenCentralUsername` and `mavenCentralPassword`: a Central Portal **user token** (generate it at central.sonatype.com under your account), not your login.
+- `signing.keyId`: the last 8 characters of your GPG key ID.
+- `signing.password`: your GPG key passphrase.
+- `signing.secretKeyRingFile`: the path to your `.gpg` keyring, or `signing.key` with the ASCII-armored private key.
 
 ### Publication Steps
 
-1.  **Update Version:** Ensure the version in `kodium/build.gradle.kts` (within the `mavenPublishing` block) is correct and does not end with `-SNAPSHOT` for a final release.
-2.  **Run Publication Task:**
+1.  **Set the version:** `coordinates(...)` in the `mavenPublishing` block of `kodium/build.gradle.kts`. A release must not end with `-SNAPSHOT`. Update the version in `README.md` and `docs/getting-started/quick-start.md` too.
+2.  **Test:** see [Running Tests](#running-tests). Publish from `main` at the merge commit, with a clean working tree.
+3.  **Upload, sign and release in one step:**
     ```bash
-    ./gradlew publishAllPublicationsToMavenCentralRepository
+    ./gradlew publishAndReleaseToMavenCentral --no-configuration-cache
     ```
-    *Note: If you encounter "Configuration cache problems", ensure `org.gradle.configuration-cache=false` is set in your `gradle.properties` or run with the `--no-configuration-cache` flag. This is a known incompatibility between Dokka and the current Gradle configuration cache implementation.*
+    This uploads every target's publication (12 for 1.2.0) as one deployment and releases it once the Portal has validated it. A release on Maven Central cannot be withdrawn, so if the command fails, check the deployment at [central.sonatype.com/publishing/deployments](https://central.sonatype.com/publishing/deployments) before running it again.
 
-3.  **Release on Sonatype:** Log in to the [Sonatype OSSRH dashboard](https://oss.sonatype.org/) (or the new [central.sonatype.com](https://central.sonatype.com/) if using the new portal) to close and release the staging repository.
+    To check a deployment before it goes public, run `./gradlew publishAllPublicationsToMavenCentralRepository --no-configuration-cache` instead. It only uploads; you then press **Publish** on the deployment in the Portal.
+4.  **Confirm it is live:** after validation, publishing usually takes 10 to 30 minutes. The release is live when this URL returns 200:
+    ```bash
+    curl -s -o /dev/null -w "%{http_code}\n" https://repo1.maven.org/maven2/eu/livotov/labs/kodium/<version>/kodium-<version>.pom
+    ```
+    Maven Central search and the README badge can take a few hours longer.
+5.  **Tag and release on GitHub:** tag the merge commit `v<version>` and create a GitHub release whose notes are the README's release notes for that version.
+
+*If you see "Configuration cache problems", keep `org.gradle.configuration-cache=false` in `gradle.properties` or pass `--no-configuration-cache`. Dokka is not compatible with Gradle's configuration cache.*
 
 ---
 

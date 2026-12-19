@@ -169,6 +169,7 @@ Alice starts a chat with Bob. Her device fetches Bob's public bundle from the se
 ```kotlin
 // Alice fetches Bob's Base64 encoded bundle string from the server
 val fetchedBobBundleString = "..." // Fetched from server
+// Authenticate the bundle before you use it: see "Authenticating Bundles" below.
 val fetchedBobBundle = PQXDH.PublicBundle.importFromEncodedString(fetchedBobBundleString).getOrThrow()
 
 // Alice computes the shared secret using PQXDH.
@@ -248,6 +249,34 @@ val decryptedByAlice = aliceSession.decryptFromEncodedString(encryptedReplyFromB
 println("Alice reads: ${decryptedByAlice.decodeToString()}") 
 // Output: "Loud and clear, Alice!"
 ```
+
+
+### Authenticating Bundles
+
+Kodium does not sign or verify a `PQXDH.PublicBundle`, and PQXDH puts no identities into its key derivation. A bundle used exactly as the server returns it can be swapped by the server, or by anyone who can change what it serves. Alice then shares a session with the attacker instead of Bob (key substitution), or messages can be made to look addressed to someone else (unknown-key share). Your application must authenticate the bundle before it calls `calculateSecretAsInitiator`:
+
+1. **The owner signs the bundle.** Bob signs the exported bundle string with his identity key and publishes the signature with it.
+2. **The peer checks the signature against a key it already trusts.** That is Bob's identity key as Alice knows it from elsewhere: compared out of band (a safety number or QR code), or pinned at first contact (trust on first use). It must never be the identity key inside the fetched bundle, which the attacker would replace along with everything else. Treat a changed identity key as an alert, not as a routine update.
+
+```kotlin
+// Bob, when publishing: sign the exact bytes he uploads
+val bobBundleString = bobBundle.exportToEncodedString().getOrThrow()
+val bobBundleSignature = Kodium.signDetached(bobIdentityKey, bobBundleString.encodeToByteArray()).getOrThrow()
+// Upload bobBundleString together with bobBundleSignature
+
+// Alice, before PQXDH. trustedBobIdentity is the KodiumPublicKey she already trusts for Bob.
+require(Kodium.verifyDetached(trustedBobIdentity, fetchedBobBundleString.encodeToByteArray(), fetchedBobBundleSignature)) {
+    "Bob's bundle is not signed by the identity key we trust"
+}
+val fetchedBobBundle = PQXDH.PublicBundle.importFromEncodedString(fetchedBobBundleString).getOrThrow()
+require(fetchedBobBundle.identityKey == trustedBobIdentity) { "The bundle names a different identity key" }
+```
+
+Kodium also leaves these to the application:
+
+*   **No signed prekeys:** the X25519 half of `pqcKey` plays the role of Signal's signed prekey, but Kodium signs nothing.
+*   **No identity binding:** the initiator's identity travels in `PQInitiatorPayload`. Bob must check it against the identity he expects before he trusts the session.
+*   **No handshake freshness:** PQXDH has no prekey identifiers or timestamps, so Kodium cannot tell a replayed `PQInitiatorPayload` from a new one. Track handshakes you have accepted, or add your own freshness check.
 
 ### Protocol Changes
 When PQC is enabled in a Double Ratchet session via `PQDoubleRatchetSession`:
