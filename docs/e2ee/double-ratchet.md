@@ -50,6 +50,7 @@ Alice decides to get to know Bob. She gets his username, decides to add him to h
 ```kotlin
 // Alice fetches Bob's Base64 encoded bundle string from the server and parses it
 val fetchedBobBundleString = "..." // Fetched from the server
+// Authenticate the bundle before you use it: see "Authenticating Bundles" below.
 val fetchedBobBundle = X3DH.PublicBundle.importFromEncodedString(fetchedBobBundleString).getOrThrow()
 
 // Alice computes the shared secret using X3DH
@@ -113,6 +114,25 @@ val replyEncodedString = bobSession.encryptToEncodedString(messageFromBob).getOr
 val decryptedByAlice = aliceSession.decryptFromEncodedString(replyEncodedString).getOrThrow()
 println("Alice reads: ${decryptedByAlice.decodeToString()}")
 ```
+
+
+## Authenticating Bundles
+
+Kodium does not sign or verify an `X3DH.PublicBundle`; the `signedPreKey` field is signed by no one. A bundle used exactly as the server returns it can be swapped by the server, or by anyone who can change what it serves, and Alice then shares a session with the attacker instead of Bob. Before `calculateSecretAsInitiator`, check a signature by Bob's identity key, made over the bundle he published, against an identity key Alice already trusts. That key must come from an out-of-band comparison (a safety number or QR code) or be pinned at first contact, never from the fetched bundle itself:
+
+```kotlin
+// Bob, when publishing: sign the exact bytes he uploads
+val bobBundleSignature = Kodium.signDetached(bobIdentityKey, bobBundleString.encodeToByteArray()).getOrThrow()
+
+// Alice, before X3DH. trustedBobIdentity is the KodiumPublicKey she already trusts for Bob.
+require(Kodium.verifyDetached(trustedBobIdentity, fetchedBobBundleString.encodeToByteArray(), fetchedBobBundleSignature)) {
+    "Bob's bundle is not signed by the identity key we trust"
+}
+val fetchedBobBundle = X3DH.PublicBundle.importFromEncodedString(fetchedBobBundleString).getOrThrow()
+require(fetchedBobBundle.identityKey == trustedBobIdentity) { "The bundle names a different identity key" }
+```
+
+X3DH also has no handshake freshness, so the application must detect a replayed first message itself. The same rules apply to PQXDH; see [Authenticating Bundles](../pqc/post-quantum-cryptography.md#authenticating-bundles).
 
 ## Session Lifespan: Can a session be used forever?
 
